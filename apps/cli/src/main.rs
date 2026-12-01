@@ -1,6 +1,7 @@
-//! `voxcpm` — Local Apple Silicon MLX CLI for VoxCPM2 speech synthesis & voice cloning.
+//! `voxcpm` — Unified Apple Silicon MLX CLI, Studio WebUI, and HTTP streaming server for VoxCPM2.
 
 mod playback;
+mod server;
 
 use std::{
     io::{self, Read, Write},
@@ -12,15 +13,15 @@ use clap::{Args, Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 use voxcpm_rs_core::{
     BUILTIN_PRESETS, DEFAULT_MODEL_REPO, DEFAULT_QUEUE_CAPACITY, InferenceEngine, SaveVoiceInput,
-    StreamEvent, SynthesisRequest, VERSION, VoiceName, VoicePrompt, VoiceStore,
-    audio::write_wav_pcm16, expand_model_shorthand, resolve_model_files,
+    StreamEvent, SynthesisRequest, VoiceName, VoicePrompt, VoiceStore, audio::write_wav_pcm16,
+    expand_model_shorthand, resolve_model_files,
 };
 
 #[derive(Debug, Parser)]
 #[command(
     name = "voxcpm",
-    version = VERSION,
-    about = "Apple Silicon MLX local TTS & voice cloning CLI for VoxCPM2"
+    version = env!("CARGO_PKG_VERSION"),
+    about = "Apple Silicon MLX local TTS, voice cloning CLI & Studio WebUI server for VoxCPM2"
 )]
 struct Cli {
     /// Directory storing reusable saved voice profiles (default: ~/.voxcpm/voices).
@@ -33,11 +34,15 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Start the embedded Studio WebUI (`/`), interactive docs (`/docs`), and HTTP streaming API.
+    #[command(alias = "server")]
+    Serve(server::ServeArgs),
+
     /// Synthesize speech from text (zero-shot, voice design, reference clone, or continuation).
     #[command(alias = "synth")]
     Speak(Box<SpeakArgs>),
 
-    /// Manage reusable cloned & designed voices (shared with voxcpm-rs-server WebUI).
+    /// Manage reusable cloned & designed voices (shared between CLI and `voxcpm serve` WebUI).
     Voice {
         #[command(subcommand)]
         action: VoiceAction,
@@ -279,6 +284,7 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     match cli.command {
+        Command::Serve(args) => server::run(cli.voices_dir, args).await,
         Command::Info => run_info(cli.voices_dir),
         Command::Presets => run_presets(),
         Command::Download(args) => run_download(args),
@@ -290,7 +296,11 @@ async fn main() -> Result<()> {
 fn run_info(voices_dir: Option<PathBuf>) -> Result<()> {
     let voices_path = voices_dir.unwrap_or_else(VoiceStore::default_dir);
     let mut out = io::stdout().lock();
-    writeln!(out, "voxcpm {VERSION} (Apple Silicon MLX Rust Engine)")?;
+    writeln!(
+        out,
+        "voxcpm {} (Apple Silicon MLX Rust Engine)",
+        env!("CARGO_PKG_VERSION")
+    )?;
     writeln!(out, "Default model : {DEFAULT_MODEL_REPO}")?;
     writeln!(
         out,

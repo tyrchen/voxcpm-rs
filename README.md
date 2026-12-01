@@ -1,6 +1,6 @@
 # voxcpm-rs
 
-纯 Rust 编写的 **Apple Silicon MLX** 版 **VoxCPM2** 语音合成与声音克隆引擎：包含可直接被第三方 Rust 程序引入的核心库（`voxcpm-rs-core`）、本地命令行工具（`voxcpm`），以及内置双语 Studio WebUI 与交互式 API 文档页（`/docs`）的流式 HTTP 服务（`voxcpm-rs-server`）。
+纯 Rust 编写的 **Apple Silicon MLX** 版 **VoxCPM2** 语音合成与声音克隆引擎：包含可直接被第三方 Rust 程序引入的核心库（`voxcpm-rs-core`），以及集成了本地命令行、实时播放、双语 Studio WebUI（`/`）、交互式 API 文档页（`/docs`）和流式 HTTP 服务于一体的统一 CLI（`voxcpm`）。
 
 无需 Python 环境、无需外部 CDN，完全离线运行在 Apple Silicon Mac 上，输出 **48 kHz 原生高清人声**，并直接集成 **macOS 原生 Apple `AUNewTimePitch`（与 iMovie / Final Cut Pro 同源）** 实现自然顺滑的变速不变调（Preserve Pitch）。
 
@@ -47,7 +47,7 @@ flowchart LR
    - 参考音编码为 16 kHz、生成解码为 48 kHz；流式解码保留前 4 个 Patch 作为因果上下文窗口只切出新增帧，并在段首尾施加 3 ms 余弦淡入淡出。参考音频默认经过能量 VAD 裁切（尾部静音 ≤ 200 ms），防止 Stop Head 拖尾产生噪声。
 5. **Apple 原生 `AUNewTimePitch` 与最小化 FFI 安全隔离**
    - 变速保调不采用易产生粗糙感或发尖感的手写时域 WSOLA，而是直接封装 macOS 系统自带的 `AudioToolbox.framework` `AUNewTimePitch`（开启 `OfflineRender` 最高音质、`EnableSpectralCoherence` 频峰相位锁定、`EnableTransientPreservation` 瞬态保护）。
-   - 所有 `unsafe` C FFI 被严格隔离在仅 ~350 行的独立薄 crate **`voxcpm-au-timepitch`** 中（开启 `undocumented_unsafe_blocks = "deny"`），从而让 `voxcpm-rs-core`、`voxcpm-cli` 和 `voxcpm-rs-server` 全程保持 **`#![forbid(unsafe_code)]`**。
+   - 所有 `unsafe` C FFI 被严格隔离在仅 ~350 行的独立薄 crate **`voxcpm-au-timepitch`** 中（开启 `undocumented_unsafe_blocks = "deny"`），从而让 `voxcpm-rs-core` 和 `voxcpm-cli` 全程保持 **`#![forbid(unsafe_code)]`**。
 
 ### Workspace 模块划分
 
@@ -55,8 +55,7 @@ flowchart LR
 | --- | --- | --- |
 | [`crates/core`](crates/core) (`voxcpm-rs-core`) | Library | 核心 MLX 模型、Tokenizer、分段器、内置预设、共享 `VoiceStore`、`InferenceEngine` Actor（100% 安全 Rust） |
 | [`crates/au-timepitch`](crates/au-timepitch) (`voxcpm-au-timepitch`) | Library (FFI) | macOS `AudioToolbox` `AUNewTimePitch` & `AUVarispeed` 的 RAII 安全流式封装 |
-| [`apps/cli`](apps/cli) (`voxcpm-cli` → `voxcpm`) | Binary | 本地 CLI 工具 + `cpal` CoreAudio 实时播放 |
-| [`apps/server`](apps/server) (`voxcpm-rs-server`) | Binary | Axum HTTP / 流式 PCM 服务 + 内嵌离线双语 Studio WebUI（`/`）与交互式文档（`/docs`） |
+| [`apps/cli`](apps/cli) (`voxcpm-cli` → `voxcpm`) | Binary | 统一命令行工具（`speak` / `voice` / `presets` / `download` / `info`）+ 内嵌 Studio WebUI 与流式 HTTP API（`voxcpm serve`） |
 
 ---
 
@@ -75,11 +74,17 @@ flowchart LR
 
 > **运行要求**：Apple Silicon Mac（M1/M2/M3/M4/M5），macOS，Rust 2024 edition（见 [`rust-toolchain.toml`](rust-toolchain.toml)）。首次运行会自动从 HuggingFace Hub 下载并缓存默认模型 `mlx-community/VoxCPM2-8bit`（约 3.2 GB）。
 
-### 方式一：Studio WebUI 与 `/docs` 交互式文档
+### 方式一：安装统一 CLI 并启动 WebUI / `/docs`
+
+只需安装 **一个** 二进制 `voxcpm`：
 
 ```bash
-# 编译并启动本地服务（默认 http://127.0.0.1:8080）
-make serve
+# 从 crates.io 安装（或本地 cargo install --path apps/cli）
+cargo install voxcpm-cli
+
+# 启动内置 Studio WebUI + 交互式文档 + HTTP 流式服务（默认 http://127.0.0.1:8080）
+voxcpm serve
+# 本地源码开发可直接运行：make serve
 ```
 
 启动后浏览器访问：
@@ -118,10 +123,9 @@ cargo run --release --bin voxcpm -- speak "快速音色克隆测试。" --ref-au
 cargo run --release --bin voxcpm -- speak --file article.txt --voice tyr -s 1.2 -o article.wav
 ```
 
-> 安装到全局 PATH 后可直接敲 `voxcpm ...`：
+> 安装到全局 PATH 后可直接敲 `voxcpm ...`（同时包含 `voxcpm serve`）：
 > ```bash
 > cargo install --path apps/cli
-> cargo install --path apps/server
 > ```
 
 ### 方式三：第三方 Rust 项目引入 `voxcpm-rs-core`
@@ -276,13 +280,12 @@ make ci             # lint + test + audit
 
 ## 发布到 crates.io（拓扑顺序）
 
-本工作区按依赖顺序发布以下 4 个 crate（首次发布前请先 `cargo login` 并在根 `Cargo.toml` 确认 `repository` 地址）：
+本工作区按依赖顺序发布以下 3 个 crate（Rust 1.90+ 可直接一条 `cargo publish --workspace` 自动按拓扑顺序发布）：
 
 ```bash
 cargo publish -p voxcpm-au-timepitch
 cargo publish -p voxcpm-rs-core
 cargo publish -p voxcpm-cli
-cargo publish -p voxcpm-rs-server
 ```
 
 ## License

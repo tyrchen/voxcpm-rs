@@ -3933,12 +3933,16 @@ dependencies = [
 
 [[package]]
 name = "voxcpm-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
+ "axum",
+ "base64 0.22.1",
  "clap",
  "cpal",
+ "futures-core",
  "mlx-rs",
+ "serde",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -3963,22 +3967,6 @@ dependencies = [
  "tracing",
  "typed-builder",
  "voxcpm-au-timepitch",
-]
-
-[[package]]
-name = "voxcpm-rs-server"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "clap",
- "futures-core",
- "serde",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "voxcpm-rs-core",
 ]
 
 [[package]]

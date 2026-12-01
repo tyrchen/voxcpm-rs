@@ -1,6 +1,5 @@
-//! Local HTTP, streaming PCM, Voice Library API, and embedded Studio WebUI daemon for VoxCPM2.
-
-mod telemetry;
+//! Embedded HTTP, streaming PCM, Voice Library API, Studio WebUI (`/`), and interactive docs
+//! (`/docs`) server for `voxcpm serve`.
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
@@ -14,17 +13,17 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use clap::Parser;
+use clap::Args;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tracing::info;
 use voxcpm_rs_core::{
     BUILTIN_PRESETS, DEFAULT_MODEL_REPO, DEFAULT_QUEUE_CAPACITY, InferenceEngine, SaveVoiceInput,
-    StreamEvent, SynthesisRequest, VERSION, VoiceAudioKind, VoiceName, VoicePreset, VoicePrompt,
-    VoiceStore, audio::encode_wav_pcm16_bytes, expand_model_shorthand, text::chunk_text,
+    StreamEvent, SynthesisRequest, VoiceAudioKind, VoiceName, VoicePreset, VoicePrompt, VoiceStore,
+    audio::encode_wav_pcm16_bytes, expand_model_shorthand, text::chunk_text,
 };
 
-/// Embedded single-file offline-first Studio WebUI.
+/// Embedded single-file offline-first Studio WebUI (`GET /`).
 const STUDIO_HTML: &str = include_str!("../assets/index.html");
 
 /// Embedded single-file offline-first interactive API & Rust Crate documentation page (`GET
@@ -34,16 +33,12 @@ const DOCS_HTML: &str = include_str!("../assets/docs.html");
 /// Maximum JSON request body size (20 MiB — covers base64-encoded WAV voice prompts up to 15 MiB).
 const MAX_REQUEST_BODY_BYTES: usize = 20 * 1024 * 1024;
 
-#[derive(Debug, Parser)]
-#[command(
-    name = "voxcpm-server",
-    version = VERSION,
-    about = "Local Apple Silicon MLX WebUI, HTTP & streaming TTS daemon for VoxCPM2"
-)]
-struct ServerArgs {
+/// CLI arguments for `voxcpm serve`.
+#[derive(Debug, Args)]
+pub struct ServeArgs {
     /// Model shorthand (`8bit`, `4bit`, `bf16`), HF repo ID, or local directory path.
     #[arg(long, short = 'm', default_value = DEFAULT_MODEL_REPO, env = "VOXCPM_MODEL")]
-    model: String,
+    pub model: String,
 
     /// Address to bind the local HTTP server & WebUI to.
     #[arg(
@@ -52,15 +47,11 @@ struct ServerArgs {
         default_value = "127.0.0.1:8080",
         env = "VOXCPM_BIND"
     )]
-    bind: SocketAddr,
-
-    /// Directory storing reusable saved voice profiles (default: ~/.voxcpm/voices).
-    #[arg(long, env = "VOXCPM_VOICES_DIR")]
-    voices_dir: Option<PathBuf>,
+    pub bind: SocketAddr,
 
     /// Maximum queued inference requests before applying backpressure.
     #[arg(long, default_value_t = DEFAULT_QUEUE_CAPACITY)]
-    queue_capacity: usize,
+    pub queue_capacity: usize,
 }
 
 #[derive(Clone)]
@@ -275,7 +266,7 @@ async fn docs_html() -> Html<&'static str> {
 async fn health(State(state): State<AppState>) -> impl IntoResponse {
     Json(HealthResponse {
         status: "ok",
-        version: VERSION,
+        version: env!("CARGO_PKG_VERSION"),
         model: state.engine.model_id().to_owned(),
         sample_rate: state.engine.sample_rate(),
         voices_dir: state.voices.root().display().to_string(),
@@ -512,23 +503,21 @@ impl<T> futures_core::Stream for ReceiverStream<T> {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    telemetry::init()?;
-    let args = ServerArgs::parse();
+/// Run the embedded Studio WebUI (`/`), interactive docs (`/docs`), and HTTP streaming TTS daemon.
+pub async fn run(voices_dir: Option<PathBuf>, args: ServeArgs) -> Result<()> {
     let model_spec = expand_model_shorthand(&args.model);
-    let voices_dir = args.voices_dir.unwrap_or_else(VoiceStore::default_dir);
+    let voices_dir = voices_dir.unwrap_or_else(VoiceStore::default_dir);
     let voices = Arc::new(
         VoiceStore::open(&voices_dir)
             .with_context(|| format!("failed to open voice store {}", voices_dir.display()))?,
     );
 
     info!(
-        version = VERSION,
+        version = env!("CARGO_PKG_VERSION"),
         model = %model_spec,
         voices_dir = %voices.root().display(),
         bind = %args.bind,
-        "starting voxcpm-server"
+        "starting voxcpm serve"
     );
     let handle = InferenceEngine::spawn(&model_spec, args.queue_capacity)
         .await

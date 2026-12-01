@@ -379,20 +379,23 @@ async fn main() -> Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
       <p data-i18n="cliSub"></p>
       <div class="code-wrap">
         <button type="button" class="copy-btn" data-copy="codeCliRef"></button>
-        <pre id="codeCliRef"># 1. Speak with real-time playback at 1.2x (Apple AUNewTimePitch Preserve Pitch ON by default)
+        <pre id="codeCliRef"># 1. Start the Studio WebUI (/), interactive docs (/docs), and HTTP streaming API
+voxcpm serve --bind 127.0.0.1:8080
+
+# 2. Speak with real-time playback at 1.2x (Apple AUNewTimePitch Preserve Pitch ON by default)
 voxcpm speak "你好世界，这是一点二倍速原音调测试。" --preset podcast-male -s 1.2 --play -o out.wav
 
-# 2. Use a saved cloned voice from ~/.voxcpm/voices (shared with WebUI)
+# 3. Use a saved cloned voice from ~/.voxcpm/voices (shared with WebUI)
 voxcpm voice list
 voxcpm speak "用我自己克隆的声音朗读。" --voice tyr -s 1.2 --play
 
-# 3. Save a new cloned voice from CLI (immediately shows up in WebUI too)
+# 4. Save a new cloned voice from CLI (immediately shows up in WebUI too)
 voxcpm voice save my_voice --prompt-audio sample.wav --prompt-text "录音里的原话。" --description "我的声音"
 
-# 4. Direct one-shot cloning without saving
+# 5. Direct one-shot cloning without saving
 voxcpm speak "测试快速声音克隆。" --ref-audio sample.wav -o cloned.wav
 
-# 5. Inspect built-in presets, voice details, or pre-download models
+# 6. Inspect built-in presets, voice details, or pre-download models
 voxcpm presets
 voxcpm voice show tyr
 voxcpm download 8bit   # or 4bit / bf16
@@ -438,7 +441,6 @@ voxcpm info</pre>
         <div class="ep-row"><span class="method get">LIB</span><span class="ep-path">voxcpm-rs-core</span><span class="muted" data-i18n="cCore"></span></div>
         <div class="ep-row"><span class="method post">FFI</span><span class="ep-path">voxcpm-au-timepitch</span><span class="muted" data-i18n="cAu"></span></div>
         <div class="ep-row"><span class="method get">BIN</span><span class="ep-path">voxcpm-cli (voxcpm)</span><span class="muted" data-i18n="cCli"></span></div>
-        <div class="ep-row"><span class="method post">BIN</span><span class="ep-path">voxcpm-rs-server</span><span class="muted" data-i18n="cServer"></span></div>
       </div>
     </div>
   </section>
@@ -513,8 +515,7 @@ voxcpm info</pre>
       archCratesTitle: 'Workspace 模块划分',
       cCore: '纯安全 Rust 核心库（模型、Tokenizer、VoiceStore、预设、Pinned MLX Actor）',
       cAu: '极薄独立 FFI 封装，隔离 macOS AudioToolbox AUNewTimePitch / AUVarispeed',
-      cCli: '本地命令行工具 + cpal CoreAudio 实时流式播放',
-      cServer: 'Axum HTTP / 流式 PCM 服务 + 内嵌离线双语 WebUI 与 /docs 文档页',
+      cCli: '统一二进制：本地 CLI（speak / voice / presets / download / info）+ 内嵌 Studio WebUI 与 HTTP API（voxcpm serve）',
       copy: '复制', copied: '已复制！',
     },
     en: {
@@ -579,8 +580,7 @@ voxcpm info</pre>
       archCratesTitle: 'Workspace Crates',
       cCore: '100% safe Rust core engine (MLX model, tokenizer, VoiceStore, presets, pinned actor)',
       cAu: 'Thin isolated FFI wrapper around macOS AudioToolbox AUNewTimePitch & AUVarispeed',
-      cCli: 'Local CLI binary with cpal CoreAudio real-time streaming playback',
-      cServer: 'Axum HTTP / streaming PCM daemon + embedded bilingual WebUI & /docs page',
+      cCli: 'Unified binary: local CLI (speak / voice / presets / download / info) + embedded Studio WebUI & HTTP API (voxcpm serve)',
       copy: 'Copy', copied: 'Copied!',
     },
   };

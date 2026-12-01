@@ -14,7 +14,7 @@ info:
 	@cargo run --release --bin voxcpm -- info
 
 serve:
-	@cargo run --release --bin voxcpm-rs-server -- --model 8bit
+	@cargo run --release --bin voxcpm -- serve --model 8bit
 
 check:
 	@cargo check --workspace --all-targets --all-features
