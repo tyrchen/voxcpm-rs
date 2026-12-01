@@ -1,12 +1,575 @@
-//! Entry point for the voxcpm-rs server.
+//! Local HTTP, streaming PCM, Voice Library API, and embedded Studio WebUI daemon for VoxCPM2.
 
 mod telemetry;
 
-use voxcpm_rs_core::VERSION;
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+
+use anyhow::{Context, Result};
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{DefaultBodyLimit, Path, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use clap::Parser;
+use serde::{Deserialize, Serialize};
+use tokio::net::TcpListener;
+use tracing::info;
+use voxcpm_rs_core::{
+    BUILTIN_PRESETS, DEFAULT_MODEL_REPO, DEFAULT_QUEUE_CAPACITY, InferenceEngine, SaveVoiceInput,
+    StreamEvent, SynthesisRequest, VERSION, VoiceAudioKind, VoiceName, VoicePreset, VoicePrompt,
+    VoiceStore, audio::encode_wav_pcm16_bytes, expand_model_shorthand, text::chunk_text,
+};
+
+/// Embedded single-file offline-first Studio WebUI.
+const STUDIO_HTML: &str = include_str!("../assets/index.html");
+
+/// Embedded single-file offline-first interactive API & Rust Crate documentation page (`GET
+/// /docs`).
+const DOCS_HTML: &str = include_str!("../assets/docs.html");
+
+/// Maximum JSON request body size (20 MiB — covers base64-encoded WAV voice prompts up to 15 MiB).
+const MAX_REQUEST_BODY_BYTES: usize = 20 * 1024 * 1024;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "voxcpm-server",
+    version = VERSION,
+    about = "Local Apple Silicon MLX WebUI, HTTP & streaming TTS daemon for VoxCPM2"
+)]
+struct ServerArgs {
+    /// Model shorthand (`8bit`, `4bit`, `bf16`), HF repo ID, or local directory path.
+    #[arg(long, short = 'm', default_value = DEFAULT_MODEL_REPO, env = "VOXCPM_MODEL")]
+    model: String,
+
+    /// Address to bind the local HTTP server & WebUI to.
+    #[arg(
+        long,
+        short = 'b',
+        default_value = "127.0.0.1:8080",
+        env = "VOXCPM_BIND"
+    )]
+    bind: SocketAddr,
+
+    /// Directory storing reusable saved voice profiles (default: ~/.voxcpm/voices).
+    #[arg(long, env = "VOXCPM_VOICES_DIR")]
+    voices_dir: Option<PathBuf>,
+
+    /// Maximum queued inference requests before applying backpressure.
+    #[arg(long, default_value_t = DEFAULT_QUEUE_CAPACITY)]
+    queue_capacity: usize,
+}
+
+#[derive(Clone)]
+struct AppState {
+    engine: InferenceEngine,
+    voices: Arc<VoiceStore>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HealthResponse {
+    status: &'static str,
+    version: &'static str,
+    model: String,
+    sample_rate: u32,
+    voices_dir: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TtsPayload {
+    text: String,
+    #[serde(default)]
+    instruct: Option<String>,
+    #[serde(default)]
+    preset: Option<String>,
+    #[serde(default)]
+    voice: Option<String>,
+    #[serde(default)]
+    ref_audio_wav_base64: Option<String>,
+    #[serde(default)]
+    prompt_audio_wav_base64: Option<String>,
+    #[serde(default)]
+    prompt_text: Option<String>,
+    #[serde(default = "default_true")]
+    trim_silence_vad: bool,
+    #[serde(default = "default_steps")]
+    steps: usize,
+    #[serde(default = "default_cfg")]
+    cfg: f32,
+    #[serde(default = "default_true")]
+    use_cfg_zero_star: bool,
+    #[serde(default = "default_temp")]
+    temperature: f32,
+    #[serde(default = "default_speed")]
+    speed: f32,
+    #[serde(default = "default_true")]
+    preserve_pitch: bool,
+    #[serde(default)]
+    pitch_semitones: f32,
+    #[serde(default = "default_max_tokens")]
+    max_tokens: usize,
+    #[serde(default)]
+    seed: Option<u64>,
+    #[serde(default = "default_true")]
+    auto_chunk: bool,
+    #[serde(default = "default_chunk_max_units")]
+    chunk_max_units: usize,
+    #[serde(default = "default_stream_chunk_patches")]
+    stream_chunk_patches: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveVoicePayload {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    instruct: Option<String>,
+    #[serde(default)]
+    ref_audio_wav_base64: Option<String>,
+    #[serde(default)]
+    prompt_audio_wav_base64: Option<String>,
+    #[serde(default)]
+    prompt_text: Option<String>,
+    #[serde(default = "default_true")]
+    trim_silence_vad: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChunkPreviewPayload {
+    text: String,
+    #[serde(default = "default_chunk_max_units")]
+    chunk_max_units: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChunkPreviewResponse {
+    chunks: Vec<String>,
+}
+
+fn default_steps() -> usize {
+    10
+}
+fn default_cfg() -> f32 {
+    2.0
+}
+fn default_temp() -> f32 {
+    1.0
+}
+fn default_speed() -> f32 {
+    1.0
+}
+fn default_max_tokens() -> usize {
+    2000
+}
+fn default_true() -> bool {
+    true
+}
+fn default_chunk_max_units() -> usize {
+    180
+}
+fn default_stream_chunk_patches() -> usize {
+    2
+}
+
+fn decode_optional_base64(
+    input: Option<&str>,
+    field: &str,
+) -> std::result::Result<Option<Vec<u8>>, String> {
+    let Some(raw) = input.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    // Strip optional `data:audio/...;base64,` data URL prefix if sent by a browser client.
+    let b64 = raw.split_once(",").map_or(raw, |(_, tail)| tail);
+    BASE64
+        .decode(b64)
+        .map(Some)
+        .map_err(|e| format!("invalid base64 in {field}: {e}"))
+}
+
+impl TtsPayload {
+    fn into_request(self, voices: &VoiceStore) -> std::result::Result<SynthesisRequest, String> {
+        let ref_bytes =
+            decode_optional_base64(self.ref_audio_wav_base64.as_deref(), "refAudioWavBase64")?;
+        let prompt_bytes = decode_optional_base64(
+            self.prompt_audio_wav_base64.as_deref(),
+            "promptAudioWavBase64",
+        )?;
+        let inline_prompt = VoicePrompt::from_wav_bytes(
+            ref_bytes.as_deref(),
+            prompt_bytes.as_deref(),
+            self.prompt_text,
+            self.trim_silence_vad,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let mut req = SynthesisRequest::builder()
+            .text(self.text)
+            .inference_timesteps(self.steps)
+            .cfg_value(self.cfg)
+            .use_cfg_zero_star(self.use_cfg_zero_star)
+            .temperature(self.temperature)
+            .speed(self.speed)
+            .preserve_pitch(self.preserve_pitch)
+            .pitch_semitones(self.pitch_semitones)
+            .max_tokens(self.max_tokens)
+            .auto_chunk(self.auto_chunk)
+            .chunk_max_units(self.chunk_max_units)
+            .stream_chunk_patches(self.stream_chunk_patches)
+            .build();
+        req.instruct = self.instruct.filter(|s| !s.trim().is_empty());
+        req.voice_prompt = inline_prompt;
+        req.seed = self.seed;
+
+        if let Some(voice_str) = self
+            .voice
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let name = VoiceName::parse(voice_str).map_err(|e| e.to_string())?;
+            req = req
+                .with_saved_voice(voices, &name)
+                .map_err(|e| e.to_string())?;
+        }
+        if let Some(preset_id) = self
+            .preset
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            req = req.with_preset(preset_id).map_err(|e| e.to_string())?;
+        }
+
+        req.validate().map_err(|e| e.to_string())?;
+        Ok(req)
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ErrorBody {
+    error: String,
+}
+
+fn error_response(status: StatusCode, msg: impl Into<String>) -> Response {
+    (status, Json(ErrorBody { error: msg.into() })).into_response()
+}
+
+async fn index_html() -> Html<&'static str> {
+    Html(STUDIO_HTML)
+}
+
+async fn docs_html() -> Html<&'static str> {
+    Html(DOCS_HTML)
+}
+
+async fn health(State(state): State<AppState>) -> impl IntoResponse {
+    Json(HealthResponse {
+        status: "ok",
+        version: VERSION,
+        model: state.engine.model_id().to_owned(),
+        sample_rate: state.engine.sample_rate(),
+        voices_dir: state.voices.root().display().to_string(),
+    })
+}
+
+async fn list_presets() -> Json<&'static [VoicePreset]> {
+    Json(BUILTIN_PRESETS)
+}
+
+async fn preview_chunks(Json(payload): Json<ChunkPreviewPayload>) -> Response {
+    if payload.text.len() > voxcpm_rs_core::model::voxcpm2::MAX_TEXT_BYTES {
+        return error_response(StatusCode::BAD_REQUEST, "text exceeds maximum byte limit");
+    }
+    let chunks = chunk_text(&payload.text, payload.chunk_max_units);
+    Json(ChunkPreviewResponse { chunks }).into_response()
+}
+
+async fn list_voices(State(state): State<AppState>) -> Response {
+    let store = Arc::clone(&state.voices);
+    match tokio::task::spawn_blocking(move || store.list()).await {
+        Ok(Ok(list)) => Json(list).into_response(),
+        Ok(Err(e)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn get_voice(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+    let parsed = match VoiceName::parse(&name) {
+        Ok(n) => n,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let store = Arc::clone(&state.voices);
+    match tokio::task::spawn_blocking(move || store.get(&parsed)).await {
+        Ok(Ok(meta)) => Json(meta).into_response(),
+        Ok(Err(e)) => error_response(StatusCode::NOT_FOUND, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn get_voice_audio(
+    State(state): State<AppState>,
+    Path((name, kind)): Path<(String, String)>,
+) -> Response {
+    let parsed = match VoiceName::parse(&name) {
+        Ok(n) => n,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let audio_kind = match kind.as_str() {
+        "ref" => VoiceAudioKind::Reference,
+        "prompt" => VoiceAudioKind::Prompt,
+        _ => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "audio kind must be 'ref' or 'prompt'",
+            );
+        }
+    };
+    let store = Arc::clone(&state.voices);
+    match tokio::task::spawn_blocking(move || store.read_audio_bytes(&parsed, audio_kind)).await {
+        Ok(Ok(bytes)) => {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/wav"));
+            (StatusCode::OK, headers, bytes).into_response()
+        }
+        Ok(Err(e)) => error_response(StatusCode::NOT_FOUND, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn save_voice(
+    State(state): State<AppState>,
+    Json(payload): Json<SaveVoicePayload>,
+) -> Response {
+    let name = match VoiceName::parse(&payload.name) {
+        Ok(n) => n,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let ref_wav_bytes = match decode_optional_base64(
+        payload.ref_audio_wav_base64.as_deref(),
+        "refAudioWavBase64",
+    ) {
+        Ok(b) => b,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e),
+    };
+    let prompt_wav_bytes = match decode_optional_base64(
+        payload.prompt_audio_wav_base64.as_deref(),
+        "promptAudioWavBase64",
+    ) {
+        Ok(b) => b,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e),
+    };
+
+    let input = SaveVoiceInput {
+        name,
+        description: payload.description,
+        instruct: payload.instruct,
+        ref_wav_bytes,
+        prompt_wav_bytes,
+        prompt_text: payload.prompt_text,
+        trim_silence_vad: payload.trim_silence_vad,
+    };
+
+    let store = Arc::clone(&state.voices);
+    match tokio::task::spawn_blocking(move || store.save(input)).await {
+        Ok(Ok(meta)) => (StatusCode::CREATED, Json(meta)).into_response(),
+        Ok(Err(e)) => error_response(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn delete_voice(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+    let parsed = match VoiceName::parse(&name) {
+        Ok(n) => n,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let store = Arc::clone(&state.voices);
+    match tokio::task::spawn_blocking(move || store.delete(&parsed)).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(e)) => error_response(StatusCode::NOT_FOUND, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn synthesize_wav(
+    State(state): State<AppState>,
+    Json(payload): Json<TtsPayload>,
+) -> Response {
+    let voices = Arc::clone(&state.voices);
+    let req = match tokio::task::spawn_blocking(move || payload.into_request(&voices)).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(msg)) => return error_response(StatusCode::BAD_REQUEST, msg),
+        Err(e) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+
+    let result = tokio::time::timeout(Duration::from_secs(300), state.engine.synthesize(req)).await;
+    let (samples, stats) = match result {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(e)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(_) => return error_response(StatusCode::GATEWAY_TIMEOUT, "synthesis timed out"),
+    };
+
+    let wav_bytes = match encode_wav_pcm16_bytes(&samples, stats.sample_rate) {
+        Ok(b) => b,
+        Err(e) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/wav"));
+    if let Ok(v) = HeaderValue::from_str(&format!("{:.4}", stats.rtf)) {
+        headers.insert("x-voxcpm-rtf", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&stats.ttfa.as_millis().to_string()) {
+        headers.insert("x-voxcpm-ttfa-ms", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&format!("{:.3}", stats.audio_duration_secs)) {
+        headers.insert("x-voxcpm-duration-secs", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&format!("{:.1}", stats.peak_memory_bytes as f64 / 1e6)) {
+        headers.insert("x-voxcpm-peak-memory-mb", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&stats.audio_patches.to_string()) {
+        headers.insert("x-voxcpm-patches", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&stats.text_tokens.to_string()) {
+        headers.insert("x-voxcpm-tokens", v);
+    }
+
+    (StatusCode::OK, headers, wav_bytes).into_response()
+}
+
+async fn synthesize_stream(
+    State(state): State<AppState>,
+    Json(payload): Json<TtsPayload>,
+) -> Response {
+    let voices = Arc::clone(&state.voices);
+    let req = match tokio::task::spawn_blocking(move || payload.into_request(&voices)).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(msg)) => return error_response(StatusCode::BAD_REQUEST, msg),
+        Err(e) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+
+    let mut rx = match state.engine.synthesize_stream(req, 16).await {
+        Ok(rx) => rx,
+        Err(e) => return error_response(StatusCode::SERVICE_UNAVAILABLE, e.to_string()),
+    };
+
+    let (body_tx, body_rx) =
+        tokio::sync::mpsc::channel::<std::result::Result<Vec<u8>, std::io::Error>>(16);
+    tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            match event {
+                StreamEvent::Chunk(chunk) => {
+                    let mut bytes = Vec::with_capacity(chunk.samples.len() * 2);
+                    for s in chunk.samples {
+                        let q = (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+                        bytes.extend_from_slice(&q.to_le_bytes());
+                    }
+                    if body_tx.send(Ok(bytes)).await.is_err() {
+                        break;
+                    }
+                }
+                StreamEvent::Done(_) => break,
+                StreamEvent::Error(err) => {
+                    let _ = body_tx
+                        .send(Err(std::io::Error::other(err.to_string())))
+                        .await;
+                    break;
+                }
+            }
+        }
+    });
+
+    let stream = ReceiverStream(body_rx);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("audio/pcm; rate=48000; channels=1; format=s16le"),
+    );
+    (StatusCode::OK, headers, Body::from_stream(stream)).into_response()
+}
+
+/// Minimal `futures_core::Stream` wrapper over `tokio::sync::mpsc::Receiver`.
+struct ReceiverStream<T>(tokio::sync::mpsc::Receiver<T>);
+
+impl<T> futures_core::Stream for ReceiverStream<T> {
+    type Item = T;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> Result<()> {
     telemetry::init()?;
-    tracing::info!(version = VERSION, "server started");
+    let args = ServerArgs::parse();
+    let model_spec = expand_model_shorthand(&args.model);
+    let voices_dir = args.voices_dir.unwrap_or_else(VoiceStore::default_dir);
+    let voices = Arc::new(
+        VoiceStore::open(&voices_dir)
+            .with_context(|| format!("failed to open voice store {}", voices_dir.display()))?,
+    );
+
+    info!(
+        version = VERSION,
+        model = %model_spec,
+        voices_dir = %voices.root().display(),
+        bind = %args.bind,
+        "starting voxcpm-server"
+    );
+    let handle = InferenceEngine::spawn(&model_spec, args.queue_capacity)
+        .await
+        .with_context(|| format!("failed to initialize model '{model_spec}'"))?;
+
+    let state = AppState {
+        engine: handle.engine(),
+        voices,
+    };
+
+    let app = Router::new()
+        .route("/", get(index_html))
+        .route("/docs", get(docs_html))
+        .route("/health", get(health))
+        .route("/v1/presets", get(list_presets))
+        .route("/v1/chunk-preview", post(preview_chunks))
+        .route("/v1/voices", get(list_voices).post(save_voice))
+        .route("/v1/voices/{name}", get(get_voice).delete(delete_voice))
+        .route("/v1/voices/{name}/audio/{kind}", get(get_voice_audio))
+        .route("/v1/tts", post(synthesize_wav))
+        .route("/v1/tts/stream", post(synthesize_stream))
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
+        .with_state(state);
+
+    let listener = TcpListener::bind(args.bind)
+        .await
+        .with_context(|| format!("failed to bind {}", args.bind))?;
+    info!(
+        url = %format!("http://{}", args.bind),
+        docs_url = %format!("http://{}/docs", args.bind),
+        "VoxCPM2 MLX Studio WebUI & API ready"
+    );
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+            info!("shutdown signal received");
+        })
+        .await
+        .context("HTTP server error")?;
+
+    handle.shutdown().await;
     Ok(())
 }

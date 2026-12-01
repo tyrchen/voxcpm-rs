@@ -1,0 +1,2042 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>VoxCPM2 — AI 语音合成与声音克隆</title>
+<style>
+  :root {
+    --bg: #0c0f16;
+    --surface: #131823;
+    --surface-2: #1a2130;
+    --surface-3: #222b3e;
+    --border: #252e42;
+    --border-hi: #3a4866;
+    --text: #eef2fa;
+    --muted: #8f9bb3;
+    --accent: #38bdf8;
+    --accent-bg: rgba(56, 189, 248, 0.12);
+    --amber: #f59e0b;
+    --amber-bg: rgba(245, 158, 11, 0.13);
+    --ok: #34d399;
+    --danger: #f87171;
+    --radius: 14px;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-size: 15px; line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, textarea { font: inherit; color: inherit; }
+
+  .app { max-width: 900px; margin: 0 auto; padding: 20px 20px 64px; }
+
+  /* Top Navigation Bar */
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 14px; flex-wrap: wrap; margin-bottom: 24px;
+    padding-bottom: 16px; border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .logo {
+    width: 36px; height: 36px; border-radius: 10px;
+    background: linear-gradient(135deg, #38bdf8, #6366f1 65%, #f59e0b);
+    display: grid; place-items: center; font-weight: 800; color: #090c12;
+    font-size: 14px; letter-spacing: -0.4px;
+    box-shadow: 0 6px 20px rgba(56, 189, 248, 0.25);
+  }
+  .brand-title { font-size: 17px; font-weight: 700; letter-spacing: -0.2px; }
+  .status-inline {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; color: var(--muted);
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 8px rgba(52, 211, 153, 0.75); }
+  .dot.err { background: var(--danger); }
+
+  /* Primary 2-Tab Navigation */
+  .nav-tabs {
+    display: inline-flex; background: var(--surface); padding: 4px;
+    border-radius: 12px; border: 1px solid var(--border); gap: 4px;
+  }
+  .nav-tab {
+    display: inline-flex; align-items: center; gap: 7px;
+    border: none; background: transparent; color: var(--muted);
+    padding: 8px 16px; border-radius: 9px; font-weight: 600; font-size: 14px;
+    cursor: pointer; transition: all 0.15s;
+  }
+  .nav-tab:hover { color: var(--text); }
+  .nav-tab.active {
+    background: var(--surface-3); color: var(--text);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+  }
+  .badge-count {
+    font-size: 11px; font-family: var(--mono); font-weight: 700;
+    padding: 1px 6px; border-radius: 999px;
+    background: var(--accent-bg); color: var(--accent);
+  }
+
+  /* Language Switcher */
+  .lang-switch {
+    display: inline-flex; background: var(--surface); padding: 3px;
+    border-radius: 999px; border: 1px solid var(--border);
+  }
+  .lang-btn {
+    border: none; background: transparent; color: var(--muted);
+    padding: 4px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    cursor: pointer; transition: all 0.15s;
+  }
+  .lang-btn.active { background: var(--surface-3); color: var(--text); }
+
+  /* Cards & Sections */
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 20px; margin-bottom: 16px;
+  }
+  .section-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap; margin-bottom: 14px;
+  }
+  .section-title {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 15px; font-weight: 700; color: var(--text); margin: 0;
+  }
+  .step-num {
+    width: 22px; height: 22px; border-radius: 50%;
+    background: var(--accent-bg); color: var(--accent);
+    display: inline-grid; place-items: center; font-size: 12px; font-weight: 700;
+  }
+  .muted { color: var(--muted); font-size: 13px; }
+  .group-label {
+    font-size: 12px; font-weight: 600; color: var(--muted);
+    margin: 12px 0 8px; display: flex; align-items: center; gap: 6px;
+  }
+  .group-label:first-of-type { margin-top: 0; }
+
+  /* Voice Selector Grid */
+  .voice-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+    gap: 9px;
+  }
+  .voice-card {
+    position: relative; text-align: left; padding: 11px 12px;
+    border-radius: 10px; background: var(--bg); border: 1px solid var(--border);
+    cursor: pointer; transition: all 0.15s; display: flex; flex-direction: column; gap: 3px;
+  }
+  .voice-card:hover { border-color: var(--border-hi); background: var(--surface-2); }
+  .voice-card.selected {
+    border-color: var(--accent); background: var(--accent-bg);
+    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
+  }
+  .voice-card .vc-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .voice-card .vc-name { font-size: 13.5px; font-weight: 650; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .voice-card .vc-sub { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .voice-card.clone-cta {
+    border-style: dashed; border-color: rgba(245, 158, 11, 0.5);
+    background: rgba(245, 158, 11, 0.06); align-items: center; justify-content: center;
+    text-align: center; min-height: 62px; color: #fbbf24; font-weight: 650;
+  }
+  .voice-card.clone-cta:hover { background: var(--amber-bg); border-color: var(--amber); }
+
+  /* Speed & Tone Controls */
+  .controls-bar {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 18px;
+  }
+  @media (max-width: 700px) { .controls-bar { grid-template-columns: 1fr; } }
+  .control-block {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 11px; padding: 13px 14px;
+  }
+  .control-head {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 10px; font-size: 13px; font-weight: 600;
+  }
+  .speed-val {
+    font-family: var(--mono); font-size: 14px; font-weight: 700;
+    color: var(--accent); background: var(--accent-bg);
+    padding: 2px 9px; border-radius: 999px;
+  }
+  .pill-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    border: 1px solid var(--border); background: var(--surface);
+    color: var(--muted); padding: 5px 11px; border-radius: 999px;
+    font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all 0.14s;
+  }
+  .chip:hover { color: var(--text); border-color: var(--border-hi); }
+  .chip.active {
+    background: var(--accent-bg); border-color: var(--accent); color: var(--accent);
+  }
+  input[type="range"] { width: 100%; accent-color: var(--accent); margin-top: 10px; cursor: pointer; }
+
+  /* Textarea & Inputs */
+  textarea, input[type="text"], input[type="number"] {
+    width: 100%; background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px 14px; color: var(--text);
+    outline: none; transition: border-color 0.15s;
+  }
+  textarea:focus, input:focus { border-color: var(--accent); }
+  textarea#textInput { min-height: 132px; font-size: 15.5px; line-height: 1.65; resize: vertical; }
+  label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; font-weight: 500; }
+
+  /* Buttons */
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .row > .grow { flex: 1 1 180px; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    padding: 10px 16px; border-radius: 10px; border: 1px solid var(--border-hi);
+    background: var(--surface-2); color: var(--text); cursor: pointer;
+    font-weight: 600; font-size: 14px; transition: all 0.15s; text-decoration: none;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--accent); background: var(--surface-3); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn.primary {
+    background: linear-gradient(135deg, #0ea5e9, #2563eb);
+    border-color: #38bdf8; color: #fff; padding: 11px 22px; font-size: 15px;
+    box-shadow: 0 6px 20px rgba(14, 165, 233, 0.28);
+  }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
+  .btn.amber { background: var(--amber-bg); border-color: rgba(245, 158, 11, 0.5); color: #fbbf24; }
+  .btn.danger { background: rgba(248, 113, 113, 0.12); border-color: rgba(248, 113, 113, 0.4); color: #fca5a5; }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 6px 10px; font-size: 13px; }
+  .btn.ghost:hover { color: var(--text); background: var(--surface-2); border-color: transparent; }
+  .btn.sm { padding: 5px 10px; font-size: 12.5px; border-radius: 7px; }
+  .btn.recording {
+    background: rgba(239, 68, 68, 0.25); border-color: #ef4444; color: #fecaca;
+    animation: pulse 1.2s infinite;
+  }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.65; } }
+
+  /* Audio Player Result */
+  .player-card {
+    border-color: rgba(56, 189, 248, 0.35);
+    background: linear-gradient(180deg, rgba(56, 189, 248, 0.05), var(--surface) 45%);
+  }
+  .wave-box {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 8px 10px; margin-bottom: 12px;
+  }
+  canvas#waveform { width: 100%; height: 76px; display: block; cursor: pointer; }
+  audio { width: 100%; height: 38px; }
+
+  /* Clone Wizard Cards */
+  .clone-methods {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px;
+  }
+  @media (max-width: 680px) { .clone-methods { grid-template-columns: 1fr; } }
+  .source-box {
+    background: var(--bg); border: 1.5px dashed var(--border-hi);
+    border-radius: 12px; padding: 18px 16px; text-align: center;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    transition: all 0.15s;
+  }
+  .source-box.dragover { border-color: var(--accent); background: var(--accent-bg); }
+  .source-icon { font-size: 28px; line-height: 1; }
+  .source-title { font-weight: 700; font-size: 14.5px; }
+  .read-prompt {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 8px; padding: 9px 11px; font-size: 12.5px; color: var(--muted);
+    text-align: left; width: 100%; line-height: 1.5;
+  }
+  .meter {
+    height: 6px; width: 100%; background: var(--surface-2);
+    border-radius: 999px; overflow: hidden; display: none;
+  }
+  .meter.active { display: block; }
+  .meter-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--ok), var(--amber), var(--danger)); transition: width 0.05s; }
+
+  .loaded-audio-banner {
+    display: flex; flex-direction: column; gap: 8px;
+    background: rgba(52, 211, 153, 0.08); border: 1px solid rgba(52, 211, 153, 0.35);
+    border-radius: 10px; padding: 12px 14px; margin-top: 10px;
+  }
+
+  .mode-radio-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 680px) { .mode-radio-grid { grid-template-columns: 1fr; } }
+  .radio-card {
+    text-align: left; padding: 13px 14px; border-radius: 10px;
+    background: var(--bg); border: 1.5px solid var(--border);
+    cursor: pointer; transition: all 0.15s;
+  }
+  .radio-card:hover { border-color: var(--border-hi); }
+  .radio-card.active { border-color: var(--accent); background: var(--accent-bg); }
+  .radio-card .rc-title { font-weight: 700; font-size: 14px; margin-bottom: 3px; }
+  .radio-card .rc-desc { font-size: 12.5px; color: var(--muted); }
+
+  /* Saved Voices Management Grid */
+  .saved-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+  .saved-card {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .saved-card .sc-name { font-weight: 700; font-size: 14px; }
+  .saved-card .sc-meta { font-size: 12px; color: var(--muted); }
+
+  /* History List */
+  .history-list { display: flex; flex-direction: column; gap: 10px; }
+  .hist-item {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px 14px;
+  }
+  .hist-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+  .hist-text { font-size: 13.5px; color: var(--text); margin-bottom: 8px; }
+
+  /* Advanced Collapsed Drawer */
+  details.advanced {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 14px 18px; margin-top: 16px;
+  }
+  details.advanced summary {
+    cursor: pointer; font-weight: 600; font-size: 13.5px; color: var(--muted);
+    user-select: none; list-style: none; display: flex; align-items: center; justify-content: space-between;
+  }
+  details.advanced summary::-webkit-details-marker { display: none; }
+  details.advanced[open] summary { margin-bottom: 14px; color: var(--text); }
+  .adv-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+  @media (max-width: 640px) { .adv-grid { grid-template-columns: 1fr; } }
+  .range-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  .range-row span:last-child { font-family: var(--mono); color: var(--accent); }
+  .check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; }
+  .check-row input { width: 15px; height: 15px; accent-color: var(--accent); }
+  .cli-box {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; font-family: var(--mono); font-size: 11.5px; color: #93c5fd;
+    white-space: pre-wrap; word-break: break-all; margin-top: 8px;
+  }
+  .telemetry-strip {
+    display: flex; gap: 14px; flex-wrap: wrap; font-family: var(--mono);
+    font-size: 12px; color: var(--muted); margin-top: 10px;
+  }
+  .chunk-preview {
+    margin-top: 10px; background: var(--bg); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font-size: 12.5px; display: none;
+  }
+  .chunk-preview.open { display: block; }
+  .chunk-pill { padding: 4px 8px; border-left: 2px solid var(--accent); background: var(--surface-2); margin: 4px 0; border-radius: 4px; }
+
+  .toast {
+    position: fixed; bottom: 22px; right: 22px; z-index: 99;
+    background: var(--surface-3); border: 1px solid var(--border-hi);
+    padding: 11px 16px; border-radius: 10px; font-size: 13.5px; font-weight: 500;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); display: none;
+  }
+  .toast.ok { border-color: var(--ok); color: #a7f3d0; }
+  .toast.err { border-color: var(--danger); color: #fecaca; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Clean Consumer Top Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">VX2</div>
+      <div>
+        <div class="brand-title">VoxCPM2</div>
+        <div class="status-inline">
+          <span id="statusDot" class="dot"></span>
+          <span id="statusText"></span>
+        </div>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" role="tablist">
+      <button type="button" class="nav-tab active" data-view="tts">
+        <span>&#128483;&#65039;</span>
+        <span data-i18n="navTts"></span>
+      </button>
+      <button type="button" class="nav-tab" data-view="clone">
+        <span>&#129516;</span>
+        <span data-i18n="navClone"></span>
+        <span class="badge-count hidden" id="navVoiceCount">0</span>
+      </button>
+    </nav>
+
+    <div class="row">
+      <a class="btn sm ghost" href="/docs" style="text-decoration:none;">&#128214; <span data-i18n="navDocs"></span></a>
+      <div class="lang-switch" role="group" aria-label="Language">
+        <button type="button" class="lang-btn" data-lang="zh-CN">中文</button>
+        <button type="button" class="lang-btn" data-lang="en">EN</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==================== VIEW 1: TEXT TO SPEECH ==================== -->
+  <main id="viewTts">
+    <!-- Step 1: Choose Voice -->
+    <section class="card">
+      <div class="section-head">
+        <h2 class="section-title"><span class="step-num">1</span><span data-i18n="stepVoice"></span></h2>
+        <button type="button" class="btn sm amber" id="btnGoClone">&#43; <span data-i18n="btnCloneNew"></span></button>
+      </div>
+
+      <div id="myVoicesSection" class="hidden">
+        <div class="group-label" data-i18n="grpMyVoices"></div>
+        <div class="voice-grid" id="myVoiceGrid"></div>
+      </div>
+
+      <div class="group-label" data-i18n="grpPresetVoices"></div>
+      <div class="voice-grid" id="presetVoiceGrid"></div>
+    </section>
+
+    <!-- Step 2: Speed & Tone -->
+    <section class="card">
+      <div class="section-head">
+        <h2 class="section-title"><span class="step-num">2</span><span data-i18n="stepControls"></span></h2>
+      </div>
+      <div class="controls-bar">
+        <!-- Speed & Pitch Control -->
+        <div class="control-block">
+          <div class="control-head">
+            <span data-i18n="lblSpeed"></span>
+            <span class="speed-val" id="speedReadout">1.0x</span>
+          </div>
+          <div class="pill-row" id="speedPills">
+            <button type="button" class="chip" data-speed="0.8">0.8x</button>
+            <button type="button" class="chip active" data-speed="1.0">1.0x</button>
+            <button type="button" class="chip" data-speed="1.2">1.2x</button>
+            <button type="button" class="chip" data-speed="1.5">1.5x</button>
+          </div>
+          <input id="optSpeed" type="range" min="0.5" max="2.0" step="0.05" value="1.0" />
+          <label class="check-row" style="margin-top: 10px;">
+            <input type="checkbox" id="optPreservePitch" checked />
+            <span data-i18n="lblPreservePitch"></span>
+          </label>
+          <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);">
+            <div class="control-head">
+              <span data-i18n="lblPitch"></span>
+              <span class="speed-val" id="pitchReadout">0 st</span>
+            </div>
+            <div class="pill-row" id="pitchPills"></div>
+            <input id="optPitch" type="range" min="-4.0" max="4.0" step="0.5" value="0" />
+          </div>
+        </div>
+
+        <!-- Tone / Emotion Control -->
+        <div class="control-block">
+          <div class="control-head">
+            <span data-i18n="lblTone"></span>
+            <span class="muted" id="toneHint"></span>
+          </div>
+          <div class="pill-row" id="toneChips"></div>
+          <div id="customToneWrap" class="hidden" style="margin-top: 10px;">
+            <input id="customInstructInput" type="text" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 3: Text & Speak -->
+    <section class="card">
+      <div class="section-head">
+        <h2 class="section-title"><span class="step-num">3</span><span data-i18n="stepText"></span></h2>
+        <span class="muted" id="charCount">0</span>
+      </div>
+      <textarea id="textInput"></textarea>
+      <div class="row" style="margin-top: 12px; justify-content: space-between;">
+        <div class="row">
+          <button type="button" class="btn ghost" id="btnSample1" data-i18n="btnSample1"></button>
+          <button type="button" class="btn ghost" id="btnSample2" data-i18n="btnSample2"></button>
+        </div>
+        <div class="row">
+          <button type="button" class="btn danger hidden" id="btnStop" data-i18n="btnStop"></button>
+          <button type="button" class="btn" id="btnBatch" data-i18n="btnGenerateWav"></button>
+          <button type="button" class="btn primary" id="btnStream" data-i18n="btnSpeakNow"></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Output Audio Player (Revealed when audio is ready or streaming) -->
+    <section class="card player-card hidden" id="playerCard">
+      <div class="section-head">
+        <h2 class="section-title" id="playerStatusTitle"></h2>
+        <span class="muted" id="playerSummary"></span>
+      </div>
+      <div class="wave-box">
+        <canvas id="waveform" width="800" height="152"></canvas>
+      </div>
+      <audio id="mainAudio" controls></audio>
+      <div class="row" style="margin-top: 12px; justify-content: space-between;">
+        <div class="row">
+          <a class="btn sm primary hidden" id="btnDownloadWav" download="voxcpm2.wav" data-i18n="btnDownload"></a>
+          <button type="button" class="btn sm amber hidden" id="btnSendToClone" data-i18n="btnCloneFromOut"></button>
+        </div>
+        <span class="muted" data-i18n="fmtNote"></span>
+      </div>
+    </section>
+
+    <!-- Recent History -->
+    <section class="card hidden" id="historyCard">
+      <div class="section-head">
+        <h2 class="section-title" data-i18n="historyTitle"></h2>
+        <button type="button" class="btn sm ghost" id="btnClearHistory" data-i18n="btnClear"></button>
+      </div>
+      <div class="history-list" id="historyList"></div>
+    </section>
+
+    <!-- Collapsed Advanced Settings (Power Users & Developers) -->
+    <details class="advanced">
+      <summary>
+        <span>&#9881;&#65039; <span data-i18n="advSummary"></span></span>
+        <span class="muted" id="advModelBadge"></span>
+      </summary>
+      <div class="adv-grid">
+        <div>
+          <div class="range-row"><span data-i18n="lblSteps"></span><span id="valSteps">10</span></div>
+          <input id="optSteps" type="range" min="1" max="32" step="1" value="10" />
+        </div>
+        <div>
+          <div class="range-row"><span data-i18n="lblCfg"></span><span id="valCfg">2.0</span></div>
+          <input id="optCfg" type="range" min="0.5" max="5.0" step="0.1" value="2.0" />
+        </div>
+        <div>
+          <div class="range-row"><span data-i18n="lblTemp"></span><span id="valTemp">1.00</span></div>
+          <input id="optTemp" type="range" min="0.1" max="2.0" step="0.05" value="1.0" />
+        </div>
+        <div>
+          <div class="range-row"><span data-i18n="lblStreamPatches"></span><span id="valStreamPatches">2</span></div>
+          <input id="optStreamPatches" type="range" min="1" max="8" step="1" value="2" />
+        </div>
+        <div>
+          <label for="optSeed" data-i18n="lblSeed"></label>
+          <div class="row">
+            <input id="optSeed" type="number" min="0" class="grow" />
+            <button type="button" class="btn sm" id="btnRandSeed" data-i18n="btnRollSeed"></button>
+          </div>
+        </div>
+        <div>
+          <label for="optChunkUnits" data-i18n="lblChunkUnits"></label>
+          <div class="row">
+            <input id="optChunkUnits" type="number" min="40" max="1000" value="180" class="grow" />
+            <button type="button" class="btn sm" id="btnChunkPreview" data-i18n="btnChunkPreview"></button>
+          </div>
+        </div>
+        <div>
+          <label for="optMaxTokens" data-i18n="lblMaxTokens"></label>
+          <input id="optMaxTokens" type="number" min="10" max="8192" value="2000" />
+        </div>
+        <div style="display:flex; flex-direction:column; gap:8px; justify-content:center;">
+          <label class="check-row"><input type="checkbox" id="optVad" checked /> <span data-i18n="lblVad"></span></label>
+          <label class="check-row"><input type="checkbox" id="optAutoChunk" checked /> <span data-i18n="lblAutoChunk"></span></label>
+          <label class="check-row"><input type="checkbox" id="optCfgZero" checked /> <span data-i18n="lblCfgZero"></span></label>
+        </div>
+      </div>
+
+      <div id="chunkPreviewBox" class="chunk-preview"></div>
+      <div class="telemetry-strip" id="telemetryStrip"></div>
+
+      <div style="margin-top: 14px;">
+        <div class="row" style="justify-content: space-between;">
+          <span class="muted" data-i18n="cliMirrorTitle"></span>
+          <button type="button" class="btn sm" id="btnCopyCli" data-i18n="btnCopy"></button>
+        </div>
+        <div class="cli-box" id="cliMirror"></div>
+      </div>
+    </details>
+  </main>
+
+  <!-- ==================== VIEW 2: CLONE A VOICE WIZARD ==================== -->
+  <main id="viewClone" class="hidden">
+    <!-- Wizard Step 1: Provide Audio -->
+    <section class="card">
+      <div class="section-head">
+        <h2 class="section-title"><span class="step-num">1</span><span data-i18n="cloneStep1"></span></h2>
+        <span class="muted" data-i18n="cloneStep1Tip"></span>
+      </div>
+
+      <div class="clone-methods">
+        <!-- Record Mic Card -->
+        <div class="source-box">
+          <div class="source-icon">&#127908;</div>
+          <div class="source-title" data-i18n="cloneMicTitle"></div>
+          <div class="read-prompt" id="sampleReadScript"></div>
+          <button type="button" class="btn amber" id="btnCloneRecord" data-i18n="btnStartRecord"></button>
+          <div class="meter" id="cloneMeter"><div class="meter-fill" id="cloneMeterFill"></div></div>
+        </div>
+
+        <!-- Upload File Card -->
+        <div class="source-box" id="cloneDropZone">
+          <div class="source-icon">&#128193;</div>
+          <div class="source-title" data-i18n="cloneUploadTitle"></div>
+          <div class="muted" data-i18n="cloneUploadDesc"></div>
+          <input type="file" id="cloneFileInput" accept="audio/*" class="hidden" />
+          <button type="button" class="btn" id="btnCloneUpload" data-i18n="btnChooseFile"></button>
+        </div>
+      </div>
+
+      <div id="cloneLoadedBanner" class="loaded-audio-banner hidden">
+        <div class="row" style="justify-content: space-between;">
+          <strong id="cloneLoadedInfo" style="color: var(--ok); font-size: 13.5px;"></strong>
+          <button type="button" class="btn sm danger" id="btnCloneClearAudio" data-i18n="btnClear"></button>
+        </div>
+        <audio id="cloneAudioPreview" controls></audio>
+      </div>
+    </section>
+
+    <!-- Wizard Step 2: Mode -->
+    <section class="card">
+      <div class="section-head">
+        <h2 class="section-title"><span class="step-num">2</span><span data-i18n="cloneStep2"></span></h2>
+      </div>
+      <div class="mode-radio-grid">
+        <button type="button" class="radio-card active" data-clone-mode="quick">
+          <div class="rc-title" data-i18n="cloneQuickTitle"></div>
+          <div class="rc-desc" data-i18n="cloneQuickDesc"></div>
+        </button>
+        <button type="button" class="radio-card" data-clone-mode="transcript">
+          <div class="rc-title" data-i18n="cloneExactTitle"></div>
+          <div class="rc-desc" data-i18n="cloneExactDesc"></div>
+        </button>
+      </div>
+      <div id="cloneTranscriptWrap" class="hidden" style="margin-top: 14px;">
+        <div class="row" style="justify-content: space-between; margin-bottom: 6px;">
+          <label for="cloneTranscriptInput" style="margin: 0;" data-i18n="cloneTranscriptLabel"></label>
+          <button type="button" class="btn sm ghost" id="btnFillReadPrompt" data-i18n="btnFillReadPrompt"></button>
+        </div>
+        <textarea id="cloneTranscriptInput" style="min-height: 76px;"></textarea>
+      </div>
+    </section>
+
+    <!-- Wizard Step 3: Name & Save -->
+    <section class="card">
+      <div class="section-head">
+        <h2 class="section-title"><span class="step-num">3</span><span data-i18n="cloneStep3"></span></h2>
+      </div>
+      <div class="row">
+        <div class="grow">
+          <label for="cloneVoiceDisplayName" data-i18n="cloneNameLabel"></label>
+          <input id="cloneVoiceDisplayName" type="text" />
+        </div>
+        <div style="align-self: flex-end;">
+          <button type="button" class="btn primary" id="btnSaveAndUseVoice" data-i18n="btnSaveAndUse"></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Saved Cloned Voices Library -->
+    <section class="card">
+      <div class="section-head">
+        <h2 class="section-title" data-i18n="myLibraryTitle"></h2>
+        <button type="button" class="btn sm ghost" id="btnRefreshVoices" data-i18n="btnRefresh"></button>
+      </div>
+      <div class="saved-grid" id="savedLibraryGrid"></div>
+    </section>
+  </main>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const TONES = [
+    { id: 'default', en: 'Default', zh: '默认', instruct: '' },
+    { id: 'warm', en: 'Warm & Friendly', zh: '自然亲切', instruct: 'warm friendly natural conversational tone' },
+    { id: 'calm', en: 'Calm & Clear', zh: '沉稳清晰', instruct: 'calm steady clear studio tone, balanced pacing' },
+    { id: 'cheerful', en: 'Cheerful', zh: '开心活泼', instruct: 'cheerful bright energetic tone, upbeat expression' },
+    { id: 'gentle', en: 'Gentle & Slow', zh: '温柔舒缓', instruct: 'gentle soothing warm voice, relaxed slower pace' },
+    { id: 'whisper', en: 'Soft Whisper', zh: '轻声耳语', instruct: 'soft quiet intimate whispering voice, gentle breathy tone' },
+    { id: 'custom', en: 'Custom...', zh: '自定义...', instruct: null },
+  ];
+
+  const PITCH_CHIPS = [
+    { val: -2, zh: '低沉 -2', en: 'Deep -2' },
+    { val: -1, zh: '稍暖 -1', en: 'Warm -1' },
+    { val: 0, zh: '原调', en: 'Original' },
+    { val: 1, zh: '清亮 +1', en: 'Bright +1' },
+    { val: 2, zh: '更亮 +2', en: 'Higher +2' },
+  ];
+
+  const I18N = {
+    'zh-CN': {
+      pageTitle: 'VoxCPM2 — 本地 AI 语音合成与声音克隆',
+      connecting: '连接中...',
+      ready: '本地引擎就绪',
+      offline: '服务未连接',
+      navTts: '文字转语音',
+      navClone: '声音克隆',
+      navDocs: 'API / 文档',
+      stepVoice: '选择声音',
+      btnCloneNew: '克隆新声音',
+      grpMyVoices: '我的克隆声音',
+      grpPresetVoices: '内置声音',
+      defaultVoiceName: '默认自然声音',
+      defaultVoiceSub: '清晰自然，中英通用',
+      stepControls: '调节语速、音调与语气',
+      lblSpeed: '语速',
+      lblPreservePitch: '保持原音调 (Preserve Pitch · Apple iMovie 同款原生引擎)',
+      lblPitch: '音调微调（可选，变速保调时保持“原调”即可）',
+      pitchZero: '原调 (0)',
+      pitchFmt: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} 半音`,
+      lblTone: '语气风格',
+      toneCustomPlaceholder: '用自然语言描述你想要的感觉，例如：温柔一点、像讲故事一样',
+      stepText: '输入要朗读的文字',
+      chars: (n) => `${n} 字`,
+      textPlaceholder: '在这里输入任何中文、英文或中英混读内容...（快捷键 ⌘+Enter 立即朗读）',
+      defaultScript: '你好！欢迎使用本地语音合成工具。你可以在上方一键调节 1.2 倍语速，或者点击「声音克隆」录制几秒钟打造自己的专属声音！',
+      sample1Text: '欢迎收听今天的分享。即使在完全断网的环境下，这段 48kHz 高清人声也是在你的 Mac 上实时生成的。',
+      sample2Text: 'Hello! Today we are testing native bilingual speech synthesis. 中英混读非常自然，还可以随时切换 1.2 倍语速！',
+      btnSample1: '试试播客文案',
+      btnSample2: '试试中英混读',
+      btnSpeakNow: '▶ 立即朗读',
+      btnGenerateWav: '生成并下载 WAV',
+      btnStop: '停止',
+      playerStreaming: '正在实时朗读...',
+      playerGenerating: '正在生成高清音频...',
+      playerReady: '生成完成',
+      playerStopped: '已停止',
+      playerSummaryStream: (dur, ttfa) => `已生成 ${dur} 秒 · 首音延迟 ${ttfa}ms`,
+      playerSummaryDone: (dur, elapsed) => `音频时长 ${dur} 秒 · 生成耗时 ${elapsed} 秒`,
+      btnDownload: '下载 WAV 音频',
+      btnCloneFromOut: '用这段声音去克隆',
+      fmtNote: '48 kHz 高清无损 WAV',
+      historyTitle: '最近生成',
+      btnClear: '清空',
+      advSummary: '高级设置（专业参数 & CLI 命令）',
+      lblSteps: '扩散去噪步数 (Steps)',
+      lblCfg: '引导强度 (CFG)',
+      lblTemp: '采样温度 (Temperature)',
+      lblStreamPatches: '流式缓冲块大小',
+      lblSeed: '随机种子 Seed（留空随机）',
+      seedPlaceholder: '随机',
+      btnRollSeed: '随机',
+      lblChunkUnits: '长文本分段阈值',
+      btnChunkPreview: '预览分段',
+      lblMaxTokens: '单段最大长度 (Patches)',
+      lblVad: '自动裁切参考音频首尾静音 (防拖尾)',
+      lblAutoChunk: '长文本按标点自动分段',
+      lblCfgZero: '启用 CFG-Zero* 引导优化',
+      cliMirrorTitle: '等效 CLI 命令（命令行拥有完全一致的功能）',
+      btnCopy: '复制命令',
+      chunksHeader: (n) => `将自动拆分为 ${n} 段：`,
+      // Clone Wizard
+      cloneStep1: '提供 5–15 秒清晰人声',
+      cloneStep1Tip: '环境越安静、吐字越清晰，克隆效果越好',
+      cloneMicTitle: '直接用麦克风录一段',
+      sampleReadPrompt: '推荐照着读这段话：「今天天气真不错，我正在录制一段清晰自然的声音样本，用来打造我自己的专属语音助手。」',
+      sampleReadRaw: '今天天气真不错，我正在录制一段清晰自然的声音样本，用来打造我自己的专属语音助手。',
+      btnStartRecord: '● 开始录音',
+      btnStopRecord: (s) => `■ 停止录音 (${s}s)`,
+      cloneUploadTitle: '上传一段音频文件',
+      cloneUploadDesc: '点击选择或直接把文件拖到这里（支持 WAV / MP3 / M4A / OGG）',
+      btnChooseFile: '选择音频文件',
+      loadedAudioText: (name, dur) => `✓ 已加载音频：${name}（${dur} 秒）`,
+      cloneStep2: '选择克隆方式',
+      cloneQuickTitle: '⚡ 快速克隆（推荐）',
+      cloneQuickDesc: '只需上面的音频，无需写文字，直接模仿音色且可自由调语速和语气。',
+      cloneExactTitle: '🎯 高保真逐字稿克隆',
+      cloneExactDesc: '额外填写上方音频里说的话（逐字稿），音色和语调还原度最高。',
+      cloneTranscriptLabel: '上方音频里说的话（逐字稿）',
+      cloneTranscriptPlaceholder: '请准确输入你刚才录制或上传的音频内容...',
+      btnFillReadPrompt: '填入上方推荐朗读词',
+      cloneStep3: '给这个声音起个名字并保存',
+      cloneNameLabel: '声音名称（例如：我的声音、播客男声）',
+      cloneNamePlaceholder: '给这个声音起个好记的名字...',
+      btnSaveAndUse: '✨ 保存并立即使用',
+      myLibraryTitle: '我保存的声音库',
+      btnRefresh: '刷新',
+      libraryEmpty: '还没有保存的克隆声音。按上方 3 个步骤录制或上传一段音频即可创建！',
+      btnPreview: '▶ 试听',
+      btnUseVoice: '去朗读',
+      btnDelete: '删除',
+      savedTagQuick: '快速克隆',
+      savedTagExact: '高保真克隆',
+      btnCloneMini: '去克隆',
+      // Toasts
+      toastLoaded: (name, d) => `已加载 ${name}（${d} 秒）`,
+      toastDecodeErr: (m) => `音频读取失败：${m}`,
+      toastMicUnavail: '浏览器麦克风不可用，请通过 http://127.0.0.1 访问',
+      toastMicDenied: (m) => `未获得麦克风权限：${m}`,
+      toastRecorded: (d) => `录音完成（${d} 秒），你可以先试听再保存`,
+      toastNeedText: '请先输入要朗读的文字',
+      toastNeedAudio: '请先录制或上传一段 5–15 秒的声音样本',
+      toastNeedTranscript: '高保真模式需要输入上方音频里的逐字稿',
+      toastNeedName: '请先给这个声音起个名字',
+      toastVoiceSaved: (name) => `声音「${name}」已保存！现在可以直接输入文字朗读了`,
+      toastVoiceDeleted: (name) => `已删除声音「${name}」`,
+      toastCopied: '已复制 CLI 命令',
+      toastSentToClone: '已把这段音频带到「声音克隆」页面，起个名字即可保存',
+      toastErr: (m) => `出错了：${m}`,
+    },
+    en: {
+      pageTitle: 'VoxCPM2 — Local AI Speech & Voice Cloning',
+      connecting: 'Connecting...',
+      ready: 'Local Engine Ready',
+      offline: 'Server Offline',
+      navTts: 'Text to Speech',
+      navClone: 'Clone a Voice',
+      navDocs: 'API / Docs',
+      stepVoice: 'Choose a Voice',
+      btnCloneNew: 'Clone a Voice',
+      grpMyVoices: 'My Cloned Voices',
+      grpPresetVoices: 'Built-in Voices',
+      defaultVoiceName: 'Default Natural Voice',
+      defaultVoiceSub: 'Clean, natural, multilingual',
+      stepControls: 'Speed, Pitch & Tone',
+      lblSpeed: 'Speaking Speed',
+      lblPreservePitch: 'Preserve Pitch (Apple native AUNewTimePitch, same as iMovie)',
+      lblPitch: 'Pitch Shift (optional — leave at Original for natural speed-up)',
+      pitchZero: 'Original (0)',
+      pitchFmt: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} st`,
+      lblTone: 'Tone / Mood',
+      toneCustomPlaceholder: 'Describe the style in plain words, e.g. slightly warmer, relaxed storytelling pace',
+      stepText: 'What should it say?',
+      chars: (n) => `${n} chars`,
+      textPlaceholder: 'Type English, Chinese, or mixed text here... (⌘+Enter to speak immediately)',
+      defaultScript: 'Hello! Welcome to VoxCPM2 running locally on your Mac. Try clicking 1.2x speed above, or switch to Clone a Voice to create your own custom voice in seconds!',
+      sample1Text: 'Welcome to today’s episode. Even completely offline, this 48 kilohertz studio voice is generated right on your Mac in real time.',
+      sample2Text: 'Hello! Today we are testing native bilingual speech synthesis. 中英混读同样清晰自然，随时切换 1.2 倍语速！',
+      btnSample1: 'Try Podcast Sample',
+      btnSample2: 'Try Bilingual Sample',
+      btnSpeakNow: '▶ Speak Now',
+      btnGenerateWav: 'Generate & Save WAV',
+      btnStop: 'Stop',
+      playerStreaming: 'Speaking live...',
+      playerGenerating: 'Generating audio...',
+      playerReady: 'Ready to play',
+      playerStopped: 'Stopped',
+      playerSummaryStream: (dur, ttfa) => `${dur}s generated · First audio ${ttfa}ms`,
+      playerSummaryDone: (dur, elapsed) => `Duration ${dur}s · Generated in ${elapsed}s`,
+      btnDownload: 'Download WAV',
+      btnCloneFromOut: 'Clone from this Clip',
+      fmtNote: '48 kHz Lossless WAV',
+      historyTitle: 'Recent Clips',
+      btnClear: 'Clear',
+      advSummary: 'Advanced Settings (Pro Controls & CLI)',
+      lblSteps: 'Diffusion Steps',
+      lblCfg: 'CFG Guidance Scale',
+      lblTemp: 'Temperature',
+      lblStreamPatches: 'Stream Chunk Size',
+      lblSeed: 'Random Seed (blank = random)',
+      seedPlaceholder: 'Random',
+      btnRollSeed: 'Roll',
+      lblChunkUnits: 'Long-Text Chunk Limit',
+      btnChunkPreview: 'Preview Chunks',
+      lblMaxTokens: 'Max Length per Chunk (Patches)',
+      lblVad: 'Auto-trim silence on reference audio (prevents trailing noise)',
+      lblAutoChunk: 'Auto-split long paragraphs on punctuation',
+      lblCfgZero: 'Enable CFG-Zero* scaling',
+      cliMirrorTitle: 'Equivalent CLI Command (100% Feature Parity)',
+      btnCopy: 'Copy',
+      chunksHeader: (n) => `Will split into ${n} chunk(s):`,
+      // Clone Wizard
+      cloneStep1: 'Provide 5–15 Seconds of Clear Speech',
+      cloneStep1Tip: 'Quiet room & clear speaking produce the best voice clones',
+      cloneMicTitle: 'Record with Microphone',
+      sampleReadPrompt: 'Try reading this aloud: "The weather is lovely today, and I am recording a short, clear sample of my voice to create my own personal AI speaker."',
+      sampleReadRaw: 'The weather is lovely today, and I am recording a short, clear sample of my voice to create my own personal AI speaker.',
+      btnStartRecord: '● Start Recording',
+      btnStopRecord: (s) => `■ Stop (${s}s)`,
+      cloneUploadTitle: 'Upload an Audio File',
+      cloneUploadDesc: 'Click or drag & drop any WAV / MP3 / M4A / OGG file here',
+      btnChooseFile: 'Choose Audio File',
+      loadedAudioText: (name, dur) => `✓ Audio ready: ${name} (${dur}s)`,
+      cloneStep2: 'Choose Cloning Method',
+      cloneQuickTitle: '⚡ Quick Clone (Recommended)',
+      cloneQuickDesc: 'Audio only — no transcript needed. Captures timbre while letting you adjust tone & speed.',
+      cloneExactTitle: '🎯 High-Fidelity Transcript Clone',
+      cloneExactDesc: 'Also enter the exact words spoken in the clip for maximum voice & cadence fidelity.',
+      cloneTranscriptLabel: 'Exact Words Spoken in the Clip',
+      cloneTranscriptPlaceholder: 'Type the exact transcript of the audio clip above...',
+      btnFillReadPrompt: 'Use Sample Script Above',
+      cloneStep3: 'Name & Save Your Voice',
+      cloneNameLabel: 'Voice Name (e.g. My Voice, Podcast Host)',
+      cloneNamePlaceholder: 'Give this voice a memorable name...',
+      btnSaveAndUse: '✨ Save & Use Now',
+      myLibraryTitle: 'My Saved Voices',
+      btnRefresh: 'Refresh',
+      libraryEmpty: 'No cloned voices saved yet. Follow the 3 steps above to create your first voice!',
+      btnPreview: '▶ Preview',
+      btnUseVoice: 'Use Voice',
+      btnDelete: 'Delete',
+      savedTagQuick: 'Quick Clone',
+      savedTagExact: 'High-Fidelity Clone',
+      btnCloneMini: 'Clone',
+      // Toasts
+      toastLoaded: (name, d) => `Loaded ${name} (${d}s)`,
+      toastDecodeErr: (m) => `Could not decode audio: ${m}`,
+      toastMicUnavail: 'Browser microphone unavailable (open via http://127.0.0.1)',
+      toastMicDenied: (m) => `Microphone permission denied: ${m}`,
+      toastRecorded: (d) => `Recorded ${d}s clip — preview it and save below`,
+      toastNeedText: 'Please enter some text to speak',
+      toastNeedAudio: 'Record or upload a 5–15s voice clip first',
+      toastNeedTranscript: 'Please enter the transcript for High-Fidelity mode',
+      toastNeedName: 'Please enter a name for this voice',
+      toastVoiceSaved: (name) => `Saved "${name}"! Ready to speak with your cloned voice.`,
+      toastVoiceDeleted: (name) => `Deleted "${name}"`,
+      toastCopied: 'Copied CLI command',
+      toastSentToClone: 'Clip loaded into Clone a Voice — give it a name to save',
+      toastErr: (m) => `Error: ${m}`,
+    },
+  };
+
+  function detectLang() {
+    const saved = localStorage.getItem('voxcpm_lang');
+    if (saved === 'en' || saved === 'zh-CN') return saved;
+    return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+  }
+
+  const state = {
+    lang: detectLang(),
+    view: 'tts', // 'tts' | 'clone'
+    online: false,
+    modelName: '',
+    sampleRate: 48000,
+    presets: [],
+    voices: [],
+    // Selected voice in TTS view:
+    // { kind: 'default' } | { kind: 'preset', id } | { kind: 'saved', name }
+    selectedVoice: { kind: 'default' },
+    speed: 1.0,
+    preservePitch: true,
+    pitchSemitones: 0.0,
+    selectedTone: 'default',
+    textTouched: false,
+    // Clone wizard state:
+    cloneAudio: null, // { base64, duration, name, url }
+    cloneMode: 'quick', // 'quick' | 'transcript'
+    recorder: null,
+    // Playback & history:
+    latestOutput: null,
+    history: [],
+    abortCtrl: null,
+    audioCtx: null,
+    workletNode: null,
+    workletReady: false,
+    activeSources: [],
+    lastTelemetry: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const tr = () => I18N[state.lang] || I18N['zh-CN'];
+
+  function showToast(msg, kind = 'ok') {
+    const el = $('toast');
+    el.textContent = msg;
+    el.className = 'toast ' + kind;
+    el.style.display = 'block';
+    clearTimeout(el._t);
+    el._t = setTimeout(() => { el.style.display = 'none'; }, 3600);
+  }
+
+  // ---- Bilingual UI Rendering ----
+  function applyLanguage(lang) {
+    state.lang = lang === 'en' ? 'en' : 'zh-CN';
+    localStorage.setItem('voxcpm_lang', state.lang);
+    const t = tr();
+
+    document.documentElement.lang = state.lang;
+    document.title = t.pageTitle;
+    document.querySelectorAll('.lang-btn').forEach((b) => b.classList.toggle('active', b.dataset.lang === state.lang));
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      const k = el.dataset.i18n;
+      if (typeof t[k] === 'string') el.textContent = t[k];
+    });
+
+    $('textInput').placeholder = t.textPlaceholder;
+    if (!state.textTouched) $('textInput').value = t.defaultScript;
+    $('customInstructInput').placeholder = t.toneCustomPlaceholder;
+    $('optSeed').placeholder = t.seedPlaceholder;
+    $('sampleReadScript').textContent = t.sampleReadPrompt;
+    $('cloneTranscriptInput').placeholder = t.cloneTranscriptPlaceholder;
+    $('cloneVoiceDisplayName').placeholder = t.cloneNamePlaceholder;
+    $('statusText').textContent = state.online ? t.ready : t.connecting;
+
+    if (state.cloneAudio) {
+      $('cloneLoadedInfo').textContent = t.loadedAudioText(state.cloneAudio.name, state.cloneAudio.duration.toFixed(1));
+    }
+
+    renderVoicesInTts();
+    renderPitchChips();
+    renderToneChips();
+    renderSavedLibrary();
+    renderHistory();
+    updateCliMirror();
+  }
+
+  function setView(view) {
+    state.view = view;
+    $('viewTts').classList.toggle('hidden', view !== 'tts');
+    $('viewClone').classList.toggle('hidden', view !== 'clone');
+    document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  }
+
+  document.querySelectorAll('.nav-tab').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
+  document.querySelectorAll('.lang-btn').forEach((b) => b.addEventListener('click', () => applyLanguage(b.dataset.lang)));
+  $('btnGoClone').addEventListener('click', () => setView('clone'));
+
+  // ---- Voice Display Helpers ----
+  function displayVoiceName(v) {
+    return (v.description && v.description.trim()) ? v.description.trim() : v.name;
+  }
+
+  function renderVoicesInTts() {
+    const t = tr();
+    const isZh = state.lang === 'zh-CN';
+
+    // Nav voice count badge
+    const countBadge = $('navVoiceCount');
+    if (state.voices.length > 0) {
+      countBadge.textContent = String(state.voices.length);
+      countBadge.classList.remove('hidden');
+    } else {
+      countBadge.classList.add('hidden');
+    }
+
+    // My Cloned Voices section
+    const mySec = $('myVoicesSection');
+    const myGrid = $('myVoiceGrid');
+    myGrid.innerHTML = '';
+    if (state.voices.length > 0) {
+      mySec.classList.remove('hidden');
+      for (const v of state.voices) {
+        const selected = state.selectedVoice.kind === 'saved' && state.selectedVoice.name === v.name;
+        const card = document.createElement('div');
+        card.className = 'voice-card' + (selected ? ' selected' : '');
+        card.addEventListener('click', () => {
+          state.selectedVoice = { kind: 'saved', name: v.name };
+          renderVoicesInTts();
+          updateCliMirror();
+        });
+
+        const top = document.createElement('div');
+        top.className = 'vc-top';
+        const nameEl = document.createElement('div');
+        nameEl.className = 'vc-name';
+        nameEl.textContent = '★ ' + displayVoiceName(v);
+        top.appendChild(nameEl);
+
+        const audioSlot = v.hasPromptAudio ? 'prompt' : (v.hasRefAudio ? 'ref' : null);
+        if (audioSlot) {
+          const playBtn = document.createElement('button');
+          playBtn.type = 'button';
+          playBtn.className = 'btn sm ghost';
+          playBtn.style.padding = '2px 6px';
+          playBtn.textContent = '▶';
+          playBtn.title = t.btnPreview;
+          playBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            new Audio(`/v1/voices/${encodeURIComponent(v.name)}/audio/${audioSlot}`).play();
+          });
+          top.appendChild(playBtn);
+        }
+
+        const sub = document.createElement('div');
+        sub.className = 'vc-sub';
+        const dur = v.promptDurationSecs || v.refDurationSecs;
+        sub.textContent = (v.hasPromptAudio ? t.savedTagExact : t.savedTagQuick) + (dur ? ` · ${dur.toFixed(1)}s` : '');
+
+        card.appendChild(top);
+        card.appendChild(sub);
+        myGrid.appendChild(card);
+      }
+    } else {
+      mySec.classList.add('hidden');
+    }
+
+    // Built-in Voices Grid (Default + Presets + Quick Clone CTA)
+    const pGrid = $('presetVoiceGrid');
+    pGrid.innerHTML = '';
+
+    // Default voice card
+    const defCard = document.createElement('button');
+    defCard.type = 'button';
+    defCard.className = 'voice-card' + (state.selectedVoice.kind === 'default' ? ' selected' : '');
+    defCard.addEventListener('click', () => {
+      state.selectedVoice = { kind: 'default' };
+      renderVoicesInTts();
+      updateCliMirror();
+    });
+    const dn = document.createElement('div'); dn.className = 'vc-name'; dn.textContent = t.defaultVoiceName;
+    const ds = document.createElement('div'); ds.className = 'vc-sub'; ds.textContent = t.defaultVoiceSub;
+    defCard.appendChild(dn); defCard.appendChild(ds);
+    pGrid.appendChild(defCard);
+
+    for (const p of state.presets) {
+      const selected = state.selectedVoice.kind === 'preset' && state.selectedVoice.id === p.id;
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'voice-card' + (selected ? ' selected' : '');
+      card.addEventListener('click', () => {
+        state.selectedVoice = { kind: 'preset', id: p.id };
+        renderVoicesInTts();
+        updateCliMirror();
+      });
+      const pn = document.createElement('div'); pn.className = 'vc-name'; pn.textContent = isZh ? (p.labelZh || p.label) : p.label;
+      const ps = document.createElement('div'); ps.className = 'vc-sub'; ps.textContent = isZh ? (p.categoryZh || p.category) : p.category;
+      card.appendChild(pn); card.appendChild(ps);
+      pGrid.appendChild(card);
+    }
+
+    // Friendly inline "+ Clone a Voice" card
+    const cta = document.createElement('button');
+    cta.type = 'button';
+    cta.className = 'voice-card clone-cta';
+    cta.textContent = '+ ' + t.btnCloneNew;
+    cta.addEventListener('click', () => setView('clone'));
+    pGrid.appendChild(cta);
+  }
+
+  // ---- Speed & Tone Controls ----
+  function setSpeed(val) {
+    const clamped = Math.max(0.5, Math.min(2.0, parseFloat(val) || 1.0));
+    state.speed = Math.round(clamped * 20) / 20;
+    $('optSpeed').value = String(state.speed);
+    $('speedReadout').textContent = state.speed.toFixed(state.speed % 0.1 === 0 ? 1 : 2) + 'x';
+    document.querySelectorAll('#speedPills .chip').forEach((c) => {
+      c.classList.toggle('active', Math.abs(parseFloat(c.dataset.speed) - state.speed) < 0.01);
+    });
+    updateCliMirror();
+  }
+
+  document.querySelectorAll('#speedPills .chip').forEach((c) => {
+    c.addEventListener('click', () => setSpeed(c.dataset.speed));
+  });
+  $('optSpeed').addEventListener('input', (e) => setSpeed(e.target.value));
+
+  function updatePitchReadout() {
+    const t = tr();
+    $('pitchReadout').textContent =
+      Math.abs(state.pitchSemitones) < 0.05 ? t.pitchZero : t.pitchFmt(state.pitchSemitones);
+  }
+
+  function renderPitchChips() {
+    const isZh = state.lang === 'zh-CN';
+    const box = $('pitchPills');
+    box.innerHTML = '';
+    for (const p of PITCH_CHIPS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip' + (Math.abs(state.pitchSemitones - p.val) < 0.05 ? ' active' : '');
+      btn.textContent = isZh ? p.zh : p.en;
+      btn.addEventListener('click', () => setPitch(p.val));
+      box.appendChild(btn);
+    }
+    updatePitchReadout();
+  }
+
+  function setPitch(val) {
+    const clamped = Math.max(-4.0, Math.min(4.0, parseFloat(val) || 0.0));
+    state.pitchSemitones = Math.round(clamped * 2) / 2;
+    $('optPitch').value = String(state.pitchSemitones);
+    renderPitchChips();
+    updateCliMirror();
+  }
+
+  $('optPitch').addEventListener('input', (e) => setPitch(e.target.value));
+  $('optPreservePitch').addEventListener('change', (e) => {
+    state.preservePitch = Boolean(e.target.checked);
+    updateCliMirror();
+  });
+
+  function renderToneChips() {
+    const isZh = state.lang === 'zh-CN';
+    const box = $('toneChips');
+    box.innerHTML = '';
+    for (const tone of TONES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip' + (state.selectedTone === tone.id ? ' active' : '');
+      btn.textContent = isZh ? tone.zh : tone.en;
+      btn.addEventListener('click', () => {
+        state.selectedTone = tone.id;
+        $('customToneWrap').classList.toggle('hidden', tone.id !== 'custom');
+        renderToneChips();
+        updateCliMirror();
+      });
+      box.appendChild(btn);
+    }
+    $('customToneWrap').classList.toggle('hidden', state.selectedTone !== 'custom');
+  }
+
+  function resolveInstruct() {
+    let base = '';
+    if (state.selectedVoice.kind === 'preset') {
+      const p = state.presets.find((x) => x.id === state.selectedVoice.id);
+      if (p) base = p.instruct;
+    }
+    let extra = '';
+    if (state.selectedTone === 'custom') {
+      extra = $('customInstructInput').value.trim();
+    } else if (state.selectedTone !== 'default') {
+      const tone = TONES.find((x) => x.id === state.selectedTone);
+      if (tone && tone.instruct) extra = tone.instruct;
+    }
+    if (base && extra) return `${base}, ${extra}`;
+    return extra || base || null;
+  }
+
+  // ---- Audio Utilities ----
+  function encodeWavPcm16(samples, sampleRate) {
+    const numSamples = samples.length;
+    const buffer = new ArrayBuffer(44 + numSamples * 2);
+    const view = new DataView(buffer);
+    const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + numSamples * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, numSamples * 2, true);
+    let off = 44;
+    for (let i = 0; i < numSamples; i++) {
+      const s = Math.max(-1, Math.min(1, samples[i]));
+      view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      off += 2;
+    }
+    return new Uint8Array(buffer);
+  }
+
+  function bytesToBase64(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(bin);
+  }
+
+  async function decodeFileToMonoWav(file) {
+    const ab = await file.arrayBuffer();
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    try {
+      const dec = await ctx.decodeAudioData(ab.slice(0));
+      const mono = new Float32Array(dec.length);
+      for (let c = 0; c < dec.numberOfChannels; c++) {
+        const ch = dec.getChannelData(c);
+        for (let i = 0; i < dec.length; i++) mono[i] += ch[i] / dec.numberOfChannels;
+      }
+      const wav = encodeWavPcm16(mono, dec.sampleRate);
+      return {
+        base64: bytesToBase64(wav),
+        duration: dec.duration,
+        name: file.name,
+        url: URL.createObjectURL(new Blob([wav], { type: 'audio/wav' })),
+      };
+    } finally {
+      ctx.close();
+    }
+  }
+
+  // ---- Waveform Renderer ----
+  function drawWaveform(samples, progress = 0) {
+    const canvas = $('waveform');
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width, h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.strokeStyle = '#20293d';
+    ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
+    if (!samples || !samples.length) return;
+
+    const bars = 160;
+    const step = Math.max(1, Math.floor(samples.length / bars));
+    const barW = w / bars;
+    const playBar = Math.floor(progress * bars);
+    for (let i = 0; i < bars; i++) {
+      let peak = 0;
+      const start = i * step, end = Math.min(samples.length, start + step);
+      for (let j = start; j < end; j++) { const a = Math.abs(samples[j]); if (a > peak) peak = a; }
+      const amp = Math.max(3, peak * h * 0.88);
+      ctx.fillStyle = i <= playBar ? '#38bdf8' : '#334155';
+      ctx.fillRect(i * barW + 1, (h - amp) / 2, Math.max(1.5, barW - 2), amp);
+    }
+  }
+
+  $('waveform').addEventListener('click', (e) => {
+    const a = $('mainAudio');
+    if (!a.duration || !isFinite(a.duration)) return;
+    const rect = e.target.getBoundingClientRect();
+    a.currentTime = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * a.duration;
+  });
+  $('mainAudio').addEventListener('timeupdate', () => {
+    const a = $('mainAudio');
+    if (state.latestOutput && a.duration > 0) drawWaveform(state.latestOutput.pcmF32, a.currentTime / a.duration);
+  });
+
+  // ---- Build TTS Payload + CLI Mirror ----
+  function buildPayload() {
+    const payload = {
+      text: $('textInput').value.trim(),
+      speed: state.speed,
+      preservePitch: state.preservePitch,
+      pitchSemitones: state.pitchSemitones,
+      steps: parseInt($('optSteps').value, 10),
+      cfg: parseFloat($('optCfg').value),
+      useCfgZeroStar: $('optCfgZero').checked,
+      temperature: parseFloat($('optTemp').value),
+      maxTokens: parseInt($('optMaxTokens').value, 10),
+      autoChunk: $('optAutoChunk').checked,
+      chunkMaxUnits: parseInt($('optChunkUnits').value, 10),
+      streamChunkPatches: parseInt($('optStreamPatches').value, 10),
+      trimSilenceVad: $('optVad').checked,
+    };
+    const seed = $('optSeed').value.trim();
+    if (seed !== '') payload.seed = parseInt(seed, 10);
+
+    if (state.selectedVoice.kind === 'saved') {
+      payload.voice = state.selectedVoice.name;
+    }
+    const inst = resolveInstruct();
+    if (inst) {
+      payload.instruct = inst;
+    } else if (state.selectedVoice.kind === 'preset') {
+      payload.preset = state.selectedVoice.id;
+    }
+    return payload;
+  }
+
+  function shellQuote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+
+  function updateCliMirror() {
+    const text = $('textInput').value.trim() || 'Hello VoxCPM2';
+    const parts = ['voxcpm speak', shellQuote(text)];
+    if (state.selectedVoice.kind === 'saved') {
+      parts.push('--voice', shellQuote(state.selectedVoice.name));
+    } else if (state.selectedVoice.kind === 'preset' && state.selectedTone === 'default') {
+      parts.push('--preset', shellQuote(state.selectedVoice.id));
+    }
+    const inst = resolveInstruct();
+    if (inst && !(state.selectedVoice.kind === 'preset' && state.selectedTone === 'default')) {
+      parts.push('--instruct', shellQuote(inst));
+    }
+    if (Math.abs(state.speed - 1.0) >= 0.01) parts.push('--speed', state.speed.toFixed(2));
+    if (!state.preservePitch) parts.push('--no-preserve-pitch');
+    if (Math.abs(state.pitchSemitones) >= 0.05) parts.push('--pitch', state.pitchSemitones.toFixed(1));
+    const steps = parseInt($('optSteps').value, 10);
+    if (steps !== 10) parts.push('--steps', String(steps));
+    const cfg = parseFloat($('optCfg').value);
+    if (Math.abs(cfg - 2.0) > 1e-3) parts.push('--cfg', cfg.toFixed(1));
+    if (!$('optCfgZero').checked) parts.push('--no-cfg-zero-star');
+    const temp = parseFloat($('optTemp').value);
+    if (Math.abs(temp - 1.0) > 1e-3) parts.push('--temperature', temp.toFixed(2));
+    if (!$('optVad').checked) parts.push('--no-trim-silence');
+    if (!$('optAutoChunk').checked) parts.push('--no-chunk');
+    const seed = $('optSeed').value.trim();
+    if (seed) parts.push('--seed', seed);
+    parts.push('--stream --play -o out.wav');
+
+    $('cliMirror').textContent = parts.join(' ');
+    $('charCount').textContent = tr().chars($('textInput').value.length);
+  }
+
+  // ---- Sample-Accurate AudioWorklet Ring Buffer (Zero Inter-Chunk Clicks + SR Guard) ----
+  const WORKLET_CODE = `
+    class PcmStreamProcessor extends AudioWorkletProcessor {
+      constructor() {
+        super();
+        this.queue = [];
+        this.head = null;
+        this.headPos = 0;
+        this.buffered = 0;
+        this.started = false;
+        this.finished = false;
+        this.srcRate = sampleRate;
+        this.step = 1.0;
+        this.prebufferSamples = Math.round(sampleRate * 0.08);
+        this.lastSample = 0;
+        // Linear resampling state when hardware sampleRate differs from server srcRate (48kHz)
+        this.rsBuf = new Float32Array(0);
+        this.rsPos = 0;
+        this.port.onmessage = (e) => {
+          const msg = e.data;
+          if (msg.type === 'push') {
+            const arr = msg.samples;
+            if (arr && arr.length) {
+              this.queue.push(arr);
+              this.buffered += arr.length;
+            }
+          } else if (msg.type === 'flush') {
+            this.finished = true;
+          } else if (msg.type === 'reset') {
+            this.queue = [];
+            this.head = null;
+            this.headPos = 0;
+            this.buffered = 0;
+            this.started = false;
+            this.finished = false;
+            this.lastSample = 0;
+            this.rsBuf = new Float32Array(0);
+            this.rsPos = 0;
+            if (msg.srcRate && msg.srcRate > 0) {
+              this.srcRate = msg.srcRate;
+              this.step = this.srcRate / sampleRate;
+              this.prebufferSamples = Math.round(this.srcRate * 0.08);
+            }
+          }
+        };
+      }
+      pullNextInput() {
+        while (this.queue.length > 0) {
+          const chunk = this.queue.shift();
+          const remain = this.rsBuf.length - Math.floor(this.rsPos);
+          const merged = new Float32Array(Math.max(0, remain) + chunk.length);
+          if (remain > 0) merged.set(this.rsBuf.subarray(Math.floor(this.rsPos)), 0);
+          merged.set(chunk, Math.max(0, remain));
+          this.rsBuf = merged;
+          this.rsPos = this.rsPos - Math.floor(this.rsPos);
+        }
+      }
+      process(inputs, outputs) {
+        const out = outputs[0][0];
+        if (!out) return true;
+        if (!this.started) {
+          if (this.buffered >= this.prebufferSamples || (this.finished && this.buffered > 0)) {
+            this.started = true;
+          } else {
+            out.fill(0);
+            return true;
+          }
+        }
+        let i = 0;
+        if (Math.abs(this.step - 1.0) < 1e-4) {
+          // Fast exact 1:1 path (48kHz -> 48kHz)
+          while (i < out.length) {
+            if (!this.head || this.headPos >= this.head.length) {
+              if (this.queue.length === 0) break;
+              this.head = this.queue.shift();
+              this.headPos = 0;
+            }
+            const avail = this.head.length - this.headPos;
+            const take = Math.min(avail, out.length - i);
+            for (let j = 0; j < take; j++) {
+              const v = this.head[this.headPos + j];
+              out[i + j] = v;
+              this.lastSample = v;
+            }
+            this.headPos += take;
+            this.buffered -= take;
+            i += take;
+          }
+        } else {
+          // Sample-rate mismatch guard (e.g. 48kHz stream on 44.1kHz / 96kHz output device)
+          this.pullNextInput();
+          while (i < out.length) {
+            const idx = Math.floor(this.rsPos);
+            if (idx + 1 >= this.rsBuf.length) break;
+            const frac = this.rsPos - idx;
+            const v = this.rsBuf[idx] * (1.0 - frac) + this.rsBuf[idx + 1] * frac;
+            out[i++] = v;
+            this.lastSample = v;
+            this.rsPos += this.step;
+          }
+          const consumed = Math.floor(this.rsPos);
+          if (consumed > 0) {
+            this.buffered = Math.max(0, this.buffered - consumed);
+            this.rsBuf = this.rsBuf.subarray(consumed);
+            this.rsPos -= consumed;
+          }
+        }
+        // Smooth decay to zero on underrun/end to prevent hard step clicks
+        while (i < out.length) {
+          this.lastSample *= 0.92;
+          if (Math.abs(this.lastSample) < 1e-5) this.lastSample = 0;
+          out[i++] = this.lastSample;
+        }
+        return true;
+      }
+    }
+    registerProcessor('pcm-stream-processor', PcmStreamProcessor);
+  `;
+
+  async function ensureStreamPlayer() {
+    if (!state.audioCtx) {
+      state.audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: state.sampleRate });
+    }
+    if (state.audioCtx.state === 'suspended') await state.audioCtx.resume();
+    if (!state.workletNode && state.audioCtx.audioWorklet) {
+      try {
+        const blobUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: 'application/javascript' }));
+        await state.audioCtx.audioWorklet.addModule(blobUrl);
+        URL.revokeObjectURL(blobUrl);
+        state.workletNode = new AudioWorkletNode(state.audioCtx, 'pcm-stream-processor', {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [1],
+        });
+        state.workletNode.connect(state.audioCtx.destination);
+        state.workletReady = true;
+      } catch (_) {
+        state.workletReady = false;
+      }
+    }
+    if (state.workletNode) {
+      state.workletNode.port.postMessage({ type: 'reset', srcRate: state.sampleRate });
+    }
+  }
+
+  // ---- Synthesis Execution (Stream & Batch) ----
+  function setBusy(busy) {
+    $('btnStream').disabled = busy;
+    $('btnBatch').disabled = busy;
+    $('btnStop').classList.toggle('hidden', !busy);
+  }
+
+  function stopPlayback() {
+    if (state.abortCtrl) { state.abortCtrl.abort(); state.abortCtrl = null; }
+    if (state.workletNode) { state.workletNode.port.postMessage({ type: 'reset' }); }
+    for (const s of state.activeSources) { try { s.stop(); } catch (_) {} }
+    state.activeSources = [];
+    setBusy(false);
+    $('playerStatusTitle').textContent = tr().playerStopped;
+  }
+
+  function finishOutput(wavBytes, pcmF32, meta) {
+    const url = URL.createObjectURL(new Blob([wavBytes], { type: 'audio/wav' }));
+    const base64 = bytesToBase64(wavBytes);
+    state.latestOutput = { url, base64, pcmF32, duration: meta.duration, text: meta.text };
+    $('mainAudio').src = url;
+    $('btnDownloadWav').href = url;
+    $('btnDownloadWav').download = `voxcpm2_${Date.now()}.wav`;
+    $('btnDownloadWav').classList.remove('hidden');
+    $('btnSendToClone').classList.remove('hidden');
+    drawWaveform(pcmF32, 0);
+
+    $('telemetryStrip').textContent =
+      `TTFA: ${meta.ttfaMs}ms · RTF: ${meta.rtf.toFixed(3)} · Duration: ${meta.duration.toFixed(2)}s` +
+      (meta.memGb ? ` · Peak MLX: ${meta.memGb} GB` : '');
+
+    state.history.unshift({
+      id: Date.now(),
+      text: meta.text,
+      speed: state.speed,
+      duration: meta.duration,
+      url,
+      base64,
+    });
+    if (state.history.length > 15) state.history.pop();
+    renderHistory();
+  }
+
+  async function runStream() {
+    const payload = buildPayload();
+    if (!payload.text) { showToast(tr().toastNeedText, 'err'); return; }
+
+    stopPlayback();
+    const ctrl = new AbortController();
+    state.abortCtrl = ctrl;
+    setBusy(true);
+    $('playerCard').classList.remove('hidden');
+    $('playerStatusTitle').textContent = tr().playerStreaming;
+    $('playerSummary').textContent = '';
+
+    const t0 = performance.now();
+    let ttfaMs = null;
+
+    await ensureStreamPlayer();
+    let nextStart = state.audioCtx.currentTime + 0.08;
+
+    const allPcm = [];
+    let totalSamples = 0;
+    let leftover = new Uint8Array(0);
+
+    try {
+      const resp = await fetch('/v1/tts/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal,
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({ error: resp.statusText }));
+        throw new Error(err.error || `HTTP ${resp.status}`);
+      }
+
+      const reader = resp.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || !value.length) continue;
+
+        const comb = new Uint8Array(leftover.length + value.length);
+        comb.set(leftover, 0); comb.set(value, leftover.length);
+        const usable = comb.length - (comb.length % 2);
+        leftover = comb.subarray(usable);
+        if (!usable) continue;
+
+        const n = usable / 2;
+        const floats = new Float32Array(n);
+        const dv = new DataView(comb.buffer, comb.byteOffset, usable);
+        for (let i = 0; i < n; i++) floats[i] = dv.getInt16(i * 2, true) / 32768.0;
+
+        if (ttfaMs === null) ttfaMs = Math.round(performance.now() - t0);
+        allPcm.push(floats);
+        totalSamples += n;
+
+        if (state.workletReady && state.workletNode) {
+          const copy = new Float32Array(floats);
+          state.workletNode.port.postMessage({ type: 'push', samples: copy }, [copy.buffer]);
+        } else {
+          const ab = state.audioCtx.createBuffer(1, n, state.sampleRate);
+          ab.getChannelData(0).set(floats);
+          const src = state.audioCtx.createBufferSource();
+          src.buffer = ab;
+          src.connect(state.audioCtx.destination);
+          const now = state.audioCtx.currentTime;
+          if (nextStart < now + 0.01) nextStart = now + 0.03;
+          src.start(nextStart);
+          nextStart += ab.duration;
+          state.activeSources.push(src);
+        }
+
+        $('playerSummary').textContent = tr().playerSummaryStream((totalSamples / state.sampleRate).toFixed(1), ttfaMs);
+      }
+
+      if (state.workletReady && state.workletNode) {
+        state.workletNode.port.postMessage({ type: 'flush' });
+      }
+
+      const merged = new Float32Array(totalSamples);
+      let off = 0;
+      for (const a of allPcm) { merged.set(a, off); off += a.length; }
+      const wavBytes = encodeWavPcm16(merged, state.sampleRate);
+      const dur = totalSamples / state.sampleRate;
+      const elapsed = (performance.now() - t0) / 1000;
+      $('playerStatusTitle').textContent = tr().playerReady;
+      $('playerSummary').textContent = tr().playerSummaryDone(dur.toFixed(1), elapsed.toFixed(1));
+      finishOutput(wavBytes, merged, { duration: dur, rtf: dur > 0 ? elapsed / dur : 0, ttfaMs: ttfaMs || 0, text: payload.text });
+      setBusy(false);
+    } catch (err) {
+      if (err.name !== 'AbortError') { showToast(tr().toastErr(err.message), 'err'); setBusy(false); }
+    } finally {
+      state.abortCtrl = null;
+    }
+  }
+
+  async function runBatch() {
+    const payload = buildPayload();
+    if (!payload.text) { showToast(tr().toastNeedText, 'err'); return; }
+
+    stopPlayback();
+    const ctrl = new AbortController();
+    state.abortCtrl = ctrl;
+    setBusy(true);
+    $('playerCard').classList.remove('hidden');
+    $('playerStatusTitle').textContent = tr().playerGenerating;
+    $('playerSummary').textContent = '';
+    const t0 = performance.now();
+
+    try {
+      const resp = await fetch('/v1/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal,
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({ error: resp.statusText }));
+        throw new Error(err.error || `HTTP ${resp.status}`);
+      }
+      const rtf = parseFloat(resp.headers.get('x-voxcpm-rtf') || '0');
+      const ttfaMs = parseInt(resp.headers.get('x-voxcpm-ttfa-ms') || '0', 10);
+      const dur = parseFloat(resp.headers.get('x-voxcpm-duration-secs') || '0');
+      const memMb = parseFloat(resp.headers.get('x-voxcpm-peak-memory-mb') || '0');
+      const buf = await resp.arrayBuffer();
+      const wavBytes = new Uint8Array(buf);
+      const n = Math.max(0, (wavBytes.length - 44) / 2);
+      const pcm = new Float32Array(n);
+      const dv = new DataView(buf, 44);
+      for (let i = 0; i < n; i++) pcm[i] = dv.getInt16(i * 2, true) / 32768.0;
+
+      const elapsed = (performance.now() - t0) / 1000;
+      $('playerStatusTitle').textContent = tr().playerReady;
+      $('playerSummary').textContent = tr().playerSummaryDone(dur.toFixed(1), elapsed.toFixed(1));
+      finishOutput(wavBytes, pcm, {
+        duration: dur, rtf, ttfaMs, memGb: memMb > 0 ? (memMb / 1000).toFixed(2) : null, text: payload.text,
+      });
+      $('mainAudio').play().catch(() => {});
+      setBusy(false);
+    } catch (err) {
+      if (err.name !== 'AbortError') { showToast(tr().toastErr(err.message), 'err'); setBusy(false); }
+    } finally {
+      state.abortCtrl = null;
+    }
+  }
+
+  // ---- History ----
+  function renderHistory() {
+    const t = tr();
+    const card = $('historyCard');
+    const list = $('historyList');
+    list.innerHTML = '';
+    if (!state.history.length) { card.classList.add('hidden'); return; }
+    card.classList.remove('hidden');
+    for (const h of state.history) {
+      const item = document.createElement('div');
+      item.className = 'hist-item';
+
+      const head = document.createElement('div');
+      head.className = 'hist-head';
+      const meta = document.createElement('span');
+      meta.className = 'muted';
+      meta.textContent = `${h.duration.toFixed(1)}s · ${h.speed.toFixed(1)}x`;
+
+      const acts = document.createElement('div');
+      acts.className = 'row';
+      const cloneBtn = document.createElement('button');
+      cloneBtn.type = 'button'; cloneBtn.className = 'btn sm amber'; cloneBtn.textContent = t.btnCloneMini;
+      cloneBtn.addEventListener('click', () => loadAudioIntoCloneWizard({
+        base64: h.base64, duration: h.duration, name: `clip_${h.id}.wav`, url: h.url,
+      }));
+      const dl = document.createElement('a');
+      dl.className = 'btn sm'; dl.href = h.url; dl.download = `voxcpm2_${h.id}.wav`; dl.textContent = 'WAV';
+      acts.appendChild(cloneBtn); acts.appendChild(dl);
+      head.appendChild(meta); head.appendChild(acts);
+
+      const txt = document.createElement('div');
+      txt.className = 'hist-text';
+      txt.textContent = h.text;
+
+      const audio = document.createElement('audio');
+      audio.controls = true; audio.src = h.url; audio.style.height = '34px';
+
+      item.appendChild(head); item.appendChild(txt); item.appendChild(audio);
+      list.appendChild(item);
+    }
+  }
+
+  // ==================== CLONE WIZARD LOGIC ====================
+  function loadAudioIntoCloneWizard(data) {
+    state.cloneAudio = data;
+    const banner = $('cloneLoadedBanner');
+    if (data) {
+      $('cloneLoadedInfo').textContent = tr().loadedAudioText(data.name, data.duration.toFixed(1));
+      $('cloneAudioPreview').src = data.url;
+      banner.classList.remove('hidden');
+      setView('clone');
+    } else {
+      $('cloneAudioPreview').removeAttribute('src');
+      banner.classList.add('hidden');
+    }
+  }
+
+  function setCloneMode(mode) {
+    state.cloneMode = mode;
+    document.querySelectorAll('[data-clone-mode]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.cloneMode === mode);
+    });
+    $('cloneTranscriptWrap').classList.toggle('hidden', mode !== 'transcript');
+  }
+  document.querySelectorAll('[data-clone-mode]').forEach((b) => {
+    b.addEventListener('click', () => setCloneMode(b.dataset.cloneMode));
+  });
+
+  $('btnFillReadPrompt').addEventListener('click', () => {
+    $('cloneTranscriptInput').value = tr().sampleReadRaw;
+  });
+
+  $('btnCloneClearAudio').addEventListener('click', () => loadAudioIntoCloneWizard(null));
+  $('btnCloneUpload').addEventListener('click', () => $('cloneFileInput').click());
+  $('cloneFileInput').addEventListener('change', async () => {
+    const file = $('cloneFileInput').files && $('cloneFileInput').files[0];
+    if (!file) return;
+    try {
+      const data = await decodeFileToMonoWav(file);
+      loadAudioIntoCloneWizard(data);
+      showToast(tr().toastLoaded(file.name, data.duration.toFixed(1)));
+    } catch (err) {
+      showToast(tr().toastDecodeErr(err.message), 'err');
+    } finally {
+      $('cloneFileInput').value = '';
+    }
+  });
+
+  const dz = $('cloneDropZone');
+  dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+  dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+  dz.addEventListener('drop', async (e) => {
+    e.preventDefault(); dz.classList.remove('dragover');
+    const file = e.dataTransfer && e.dataTransfer.files[0];
+    if (!file) return;
+    try {
+      const data = await decodeFileToMonoWav(file);
+      loadAudioIntoCloneWizard(data);
+      showToast(tr().toastLoaded(file.name, data.duration.toFixed(1)));
+    } catch (err) {
+      showToast(tr().toastDecodeErr(err.message), 'err');
+    }
+  });
+
+  $('btnCloneRecord').addEventListener('click', async () => {
+    if (state.recorder) { stopCloneRecord(); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast(tr().toastMicUnavail, 'err'); return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false } });
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const source = ctx.createMediaStreamSource(stream);
+      const proc = ctx.createScriptProcessor(4096, 1, 1);
+      const chunks = [];
+      const btn = $('btnCloneRecord');
+      $('cloneMeter').classList.add('active');
+      btn.classList.add('recording');
+
+      proc.onaudioprocess = (ev) => {
+        const inp = ev.inputBuffer.getChannelData(0);
+        chunks.push(new Float32Array(inp));
+        let sum = 0;
+        for (let i = 0; i < inp.length; i++) sum += inp[i] * inp[i];
+        $('cloneMeterFill').style.width = Math.min(100, Math.sqrt(sum / inp.length) * 350) + '%';
+      };
+      // Route through a zero-gain node so mic audio never feeds back into speakers!
+      const mute = ctx.createGain();
+      mute.gain.value = 0;
+      source.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+      const startMs = performance.now();
+      const timer = setInterval(() => {
+        btn.textContent = tr().btnStopRecord(((performance.now() - startMs) / 1000).toFixed(1));
+      }, 100);
+      state.recorder = { ctx, stream, source, proc, mute, chunks, timer };
+    } catch (err) {
+      showToast(tr().toastMicDenied(err.message), 'err');
+    }
+  });
+
+  function stopCloneRecord() {
+    const r = state.recorder;
+    if (!r) return;
+    state.recorder = null;
+    clearInterval(r.timer);
+    r.proc.disconnect(); r.source.disconnect();
+    if (r.mute) r.mute.disconnect();
+    r.stream.getTracks().forEach((t) => t.stop());
+    const total = r.chunks.reduce((acc, c) => acc + c.length, 0);
+    const merged = new Float32Array(total);
+    let off = 0; for (const c of r.chunks) { merged.set(c, off); off += c.length; }
+    const sr = r.ctx.sampleRate;
+    r.ctx.close();
+    $('cloneMeter').classList.remove('active');
+    $('btnCloneRecord').classList.remove('recording');
+    $('btnCloneRecord').textContent = tr().btnStartRecord;
+
+    if (total > 0) {
+      const wav = encodeWavPcm16(merged, sr);
+      const dur = total / sr;
+      loadAudioIntoCloneWizard({
+        base64: bytesToBase64(wav),
+        duration: dur,
+        name: `mic_${new Date().toTimeString().slice(0, 8).replace(/:/g, '')}.wav`,
+        url: URL.createObjectURL(new Blob([wav], { type: 'audio/wav' })),
+      });
+      showToast(tr().toastRecorded(dur.toFixed(1)));
+    }
+  }
+
+  // Convert any friendly display name (including Chinese) into a valid ASCII VoiceName slug.
+  function makeValidVoiceSlug(displayName) {
+    const ascii = displayName.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
+    if (ascii.length >= 2) return ascii.slice(0, 48);
+    return `voice_${Date.now().toString(36)}`;
+  }
+
+  $('btnSaveAndUseVoice').addEventListener('click', async () => {
+    const t = tr();
+    if (!state.cloneAudio) { showToast(t.toastNeedAudio, 'err'); return; }
+    const displayName = $('cloneVoiceDisplayName').value.trim();
+    if (!displayName) { showToast(t.toastNeedName, 'err'); return; }
+    const transcript = $('cloneTranscriptInput').value.trim();
+    if (state.cloneMode === 'transcript' && !transcript) { showToast(t.toastNeedTranscript, 'err'); return; }
+
+    const slug = makeValidVoiceSlug(displayName);
+    const body = {
+      name: slug,
+      description: displayName,
+      trimSilenceVad: $('optVad').checked,
+      refAudioWavBase64: state.cloneMode === 'quick' ? state.cloneAudio.base64 : null,
+      promptAudioWavBase64: state.cloneMode === 'transcript' ? state.cloneAudio.base64 : null,
+      promptText: state.cloneMode === 'transcript' ? transcript : null,
+    };
+
+    try {
+      const resp = await fetch('/v1/voices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      await loadVoices();
+      state.selectedVoice = { kind: 'saved', name: data.name };
+      $('cloneVoiceDisplayName').value = '';
+      renderVoicesInTts();
+      updateCliMirror();
+      setView('tts');
+      showToast(t.toastVoiceSaved(displayName));
+    } catch (err) {
+      showToast(t.toastErr(err.message), 'err');
+    }
+  });
+
+  async function loadVoices() {
+    try {
+      const resp = await fetch('/v1/voices');
+      state.voices = await resp.json();
+      renderVoicesInTts();
+      renderSavedLibrary();
+    } catch (_) {}
+  }
+
+  function renderSavedLibrary() {
+    const t = tr();
+    const grid = $('savedLibraryGrid');
+    grid.innerHTML = '';
+    if (!state.voices.length) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = t.libraryEmpty;
+      grid.appendChild(empty);
+      return;
+    }
+    for (const v of state.voices) {
+      const card = document.createElement('div');
+      card.className = 'saved-card';
+      const title = document.createElement('div');
+      title.className = 'sc-name';
+      title.textContent = displayVoiceName(v);
+      const meta = document.createElement('div');
+      meta.className = 'sc-meta';
+      const dur = v.promptDurationSecs || v.refDurationSecs;
+      meta.textContent = `${v.hasPromptAudio ? t.savedTagExact : t.savedTagQuick}` + (dur ? ` · ${dur.toFixed(1)}s` : '') + ` · ID: ${v.name}`;
+
+      const acts = document.createElement('div');
+      acts.className = 'row';
+      const slot = v.hasPromptAudio ? 'prompt' : (v.hasRefAudio ? 'ref' : null);
+      if (slot) {
+        const prevBtn = document.createElement('button');
+        prevBtn.type = 'button'; prevBtn.className = 'btn sm'; prevBtn.textContent = t.btnPreview;
+        prevBtn.addEventListener('click', () => new Audio(`/v1/voices/${encodeURIComponent(v.name)}/audio/${slot}`).play());
+        acts.appendChild(prevBtn);
+      }
+      const useBtn = document.createElement('button');
+      useBtn.type = 'button'; useBtn.className = 'btn sm primary'; useBtn.textContent = t.btnUseVoice;
+      useBtn.addEventListener('click', () => {
+        state.selectedVoice = { kind: 'saved', name: v.name };
+        renderVoicesInTts();
+        updateCliMirror();
+        setView('tts');
+      });
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button'; delBtn.className = 'btn sm danger'; delBtn.textContent = t.btnDelete;
+      delBtn.addEventListener('click', async () => {
+        const r = await fetch(`/v1/voices/${encodeURIComponent(v.name)}`, { method: 'DELETE' });
+        if (r.ok) {
+          if (state.selectedVoice.kind === 'saved' && state.selectedVoice.name === v.name) {
+            state.selectedVoice = { kind: 'default' };
+          }
+          showToast(t.toastVoiceDeleted(displayVoiceName(v)));
+          await loadVoices();
+          updateCliMirror();
+        }
+      });
+      acts.appendChild(useBtn); acts.appendChild(delBtn);
+      card.appendChild(title); card.appendChild(meta); card.appendChild(acts);
+      grid.appendChild(card);
+    }
+  }
+
+  // ---- Wire Remaining Buttons ----
+  $('btnStream').addEventListener('click', runStream);
+  $('btnBatch').addEventListener('click', runBatch);
+  $('btnStop').addEventListener('click', stopPlayback);
+  $('btnRefreshVoices').addEventListener('click', loadVoices);
+  $('btnClearHistory').addEventListener('click', () => { state.history = []; renderHistory(); });
+
+  $('btnSendToClone').addEventListener('click', () => {
+    if (!state.latestOutput) return;
+    loadAudioIntoCloneWizard({
+      base64: state.latestOutput.base64,
+      duration: state.latestOutput.duration,
+      name: 'generated_clip.wav',
+      url: state.latestOutput.url,
+    });
+    showToast(tr().toastSentToClone);
+  });
+
+  $('btnSample1').addEventListener('click', () => {
+    state.textTouched = true; $('textInput').value = tr().sample1Text; updateCliMirror();
+  });
+  $('btnSample2').addEventListener('click', () => {
+    state.textTouched = true; $('textInput').value = tr().sample2Text; updateCliMirror();
+  });
+
+  $('btnRandSeed').addEventListener('click', () => {
+    $('optSeed').value = String(Math.floor(Math.random() * 100000)); updateCliMirror();
+  });
+  $('btnCopyCli').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('cliMirror').textContent); showToast(tr().toastCopied); }
+    catch (_) {}
+  });
+  $('btnChunkPreview').addEventListener('click', async () => {
+    const text = $('textInput').value.trim();
+    if (!text) return;
+    const resp = await fetch('/v1/chunk-preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, chunkMaxUnits: parseInt($('optChunkUnits').value, 10) }),
+    });
+    const data = await resp.json();
+    const box = $('chunkPreviewBox');
+    box.innerHTML = '';
+    const hdr = document.createElement('div'); hdr.className = 'muted'; hdr.textContent = tr().chunksHeader(data.chunks.length);
+    box.appendChild(hdr);
+    data.chunks.forEach((c, i) => {
+      const p = document.createElement('div'); p.className = 'chunk-pill'; p.textContent = `#${i + 1}: ${c}`;
+      box.appendChild(p);
+    });
+    box.classList.add('open');
+  });
+
+  const bindRange = (id, outId, fmt) => {
+    $(id).addEventListener('input', () => { $(outId).textContent = fmt($(id).value); updateCliMirror(); });
+  };
+  bindRange('optSteps', 'valSteps', (v) => v);
+  bindRange('optCfg', 'valCfg', (v) => parseFloat(v).toFixed(1));
+  bindRange('optTemp', 'valTemp', (v) => parseFloat(v).toFixed(2));
+  bindRange('optStreamPatches', 'valStreamPatches', (v) => v);
+
+  $('textInput').addEventListener('input', () => { state.textTouched = true; updateCliMirror(); });
+  ['customInstructInput', 'optSeed', 'optChunkUnits', 'optMaxTokens', 'optVad', 'optAutoChunk', 'optCfgZero']
+    .forEach((id) => $(id).addEventListener('input', updateCliMirror));
+
+  document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && state.view === 'tts') {
+      e.preventDefault();
+      if (!$('btnStream').disabled) runStream();
+    }
+  });
+
+  async function init() {
+    applyLanguage(state.lang);
+    try {
+      const [hResp, pResp] = await Promise.all([fetch('/health'), fetch('/v1/presets')]);
+      const health = await hResp.json();
+      state.online = true;
+      state.sampleRate = health.sampleRate || 48000;
+      state.modelName = health.model;
+      $('statusDot').className = 'dot ok';
+      $('statusText').textContent = tr().ready;
+      $('advModelBadge').textContent = `${health.model} · ${(state.sampleRate / 1000).toFixed(0)}kHz`;
+
+      state.presets = await pResp.json();
+      renderVoicesInTts();
+      await loadVoices();
+    } catch (_) {
+      state.online = false;
+      $('statusDot').className = 'dot err';
+      $('statusText').textContent = tr().offline;
+    }
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

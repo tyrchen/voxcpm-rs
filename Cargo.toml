@@ -4,22 +4,40 @@ resolver = "3"
 
 [workspace.package]
 version = "0.1.0"
-authors = ["Your Name <YourName@yourdomain.com>"]
+authors = ["Tyr Chen <tyr.chen@gmail.com>"]
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
-documentation = "https://docs.rs/"
-repository = "https://github.com/TODO"
+repository = "https://github.com/tyrchen/voxcpm-rs"
 readme = "README.md"
 
 [workspace.dependencies]
 anyhow = "1.0.105"
-tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros"] }
+axum = "0.8.9"
+base64 = "0.22.1"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+cpal = "0.18.2"
+dirs = "6.0.0"
+futures-core = "0.3.34"
+hf-hub = { version = "1.0.0", default-features = false, features = ["rustls-tls", "blocking"] }
+hound = "3.5.1"
+mlx-rs = { version = "0.34.0", features = ["metal", "accelerate", "safetensors"] }
+objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["AUComponent", "AudioComponent", "AudioUnitParameters", "AudioUnitProperties", "objc2-core-audio-types"] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["CoreAudioBaseTypes"] }
+rstest = "0.29.1"
+rubato = "5.1.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"] }
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "signal", "net", "fs"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+typed-builder = "0.23.2"
 
 # workspace crates
-voxcpm-rs-core = { path = "crates/core" }
+voxcpm-au-timepitch = { version = "0.1.0", path = "crates/au-timepitch" }
+voxcpm-rs-core = { version = "0.1.0", path = "crates/core" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

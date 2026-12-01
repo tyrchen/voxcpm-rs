@@ -1,6 +1,21 @@
 build:
 	@cargo build --workspace
 
+build-release:
+	@cargo build --workspace --release
+
+download-8bit:
+	@cargo run --release --bin voxcpm -- download 8bit
+
+download-4bit:
+	@cargo run --release --bin voxcpm -- download 4bit
+
+info:
+	@cargo run --release --bin voxcpm -- info
+
+serve:
+	@cargo run --release --bin voxcpm-rs-server -- --model 8bit
+
 check:
 	@cargo check --workspace --all-targets --all-features
 
@@ -57,4 +72,4 @@ release:
 update-submodule:
 	@git submodule update --init --recursive --remote
 
-.PHONY: build check fmt lint test audit ci doc-backend check-agent-sync release update-submodule
+.PHONY: build build-release download-8bit download-4bit info serve check fmt lint test audit ci doc-backend check-agent-sync release update-submodule

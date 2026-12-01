@@ -4,7 +4,7 @@ use anyhow::{Error, Result};
 use tracing_subscriber::{EnvFilter, fmt};
 
 /// Filter used when `RUST_LOG` is not set.
-const DEFAULT_FILTER: &str = "info";
+const DEFAULT_FILTER: &str = "warn,voxcpm_rs_core=info,voxcpm_rs_server=info";
 
 /// Installs the global tracing subscriber. `RUST_LOG` overrides [`DEFAULT_FILTER`].
 ///
