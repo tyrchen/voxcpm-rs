@@ -1,6 +1,7 @@
 //! Complete VoxCPM2 MLX inference model: loading, batch synthesis, and low-latency streaming.
 
 use std::{
+    cell::RefCell,
     collections::HashMap,
     path::Path,
     time::{Duration, Instant},
@@ -318,6 +319,8 @@ pub struct GenerationStats {
     pub rtf: f64,
     /// Peak MLX unified memory footprint in bytes.
     pub peak_memory_bytes: usize,
+    /// Whether the encoded reference/prompt audio latents were served from the in-memory cache.
+    pub prompt_cache_hit: bool,
 }
 
 /// Full VoxCPM2 Apple Silicon MLX model.
@@ -340,6 +343,7 @@ pub struct VoxCpm2Model {
     stop_proj: MaybeQuantizedLinear,
     stop_head: MaybeQuantizedLinear,
     audio_vae: AudioVae,
+    prompt_cache: RefCell<PromptCache>,
 }
 
 impl VoxCpm2Model {
@@ -482,6 +486,7 @@ impl VoxCpm2Model {
             stop_proj,
             stop_head,
             audio_vae,
+            prompt_cache: RefCell::new(PromptCache::new(MAX_PROMPT_CACHE_ENTRIES)),
         })
     }
 
@@ -538,10 +543,14 @@ impl VoxCpm2Model {
             random::seed(seed)?;
         }
 
-        // Pre-encode voice prompt latents once and reuse across all text chunks.
-        let encoded_prompt = match &req.voice_prompt {
-            Some(vp) => Some(self.encode_voice_prompt(vp)?),
-            None => None,
+        // Pre-encode voice prompt latents once (or reuse from the bounded LRU cache across
+        // requests).
+        let (encoded_prompt, prompt_cache_hit) = match &req.voice_prompt {
+            Some(vp) => {
+                let (encoded, hit) = self.encode_voice_prompt(vp)?;
+                (Some(encoded), hit)
+            }
+            None => (None, false),
         };
 
         let text_chunks = if req.auto_chunk {
@@ -686,10 +695,24 @@ impl VoxCpm2Model {
             elapsed,
             rtf,
             peak_memory_bytes,
+            prompt_cache_hit,
         })
     }
 
-    fn encode_voice_prompt(&self, vp: &VoicePrompt) -> Result<EncodedVoicePrompt> {
+    fn encode_voice_prompt(&self, vp: &VoicePrompt) -> Result<(EncodedVoicePrompt, bool)> {
+        let key = PromptCacheKey::from_prompt(vp);
+        if let Some(cached) = self.prompt_cache.borrow_mut().get(&key) {
+            debug!("reused cached AudioVAE voice prompt latents");
+            return Ok((
+                EncodedVoicePrompt {
+                    ref_feat: cached.ref_feat,
+                    prompt_feat: cached.prompt_feat,
+                    prompt_text: vp.prompt_text.clone(),
+                },
+                true,
+            ));
+        }
+
         let ref_feat = match &vp.ref_audio {
             Some((samples, sr)) => Some(self.encode_audio_patches(
                 samples,
@@ -705,11 +728,23 @@ impl VoxCpm2Model {
             }
             None => None,
         };
-        Ok(EncodedVoicePrompt {
-            ref_feat,
-            prompt_feat,
-            prompt_text: vp.prompt_text.clone(),
-        })
+
+        self.prompt_cache.borrow_mut().insert(
+            key,
+            CachedAudioLatents {
+                ref_feat: ref_feat.clone(),
+                prompt_feat: prompt_feat.clone(),
+            },
+        );
+
+        Ok((
+            EncodedVoicePrompt {
+                ref_feat,
+                prompt_feat,
+                prompt_text: vp.prompt_text.clone(),
+            },
+            false,
+        ))
     }
 
     /// Resample audio to 16 kHz, optionally trim silence with VAD, pad to patch boundary,
@@ -1151,6 +1186,9 @@ impl VoxCpm2Model {
     }
 }
 
+/// Maximum number of encoded voice prompts retained in memory per model instance.
+const MAX_PROMPT_CACHE_ENTRIES: usize = 8;
+
 #[derive(Debug, Clone, Copy)]
 enum PadSide {
     Left,
@@ -1161,4 +1199,140 @@ struct EncodedVoicePrompt {
     ref_feat: Option<Array>,
     prompt_feat: Option<Array>,
     prompt_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AudioFingerprint {
+    sample_rate: u32,
+    len: usize,
+    hash_a: u64,
+    hash_b: u64,
+}
+
+impl AudioFingerprint {
+    fn from_pcm(samples: &[f32], sample_rate: u32) -> Self {
+        // Two independent 64-bit mixing hashes over every sample's exact IEEE-754 bits.
+        let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+        for &s in samples {
+            let bits = u64::from(s.to_bits());
+            h1 ^= bits;
+            h1 = h1.wrapping_mul(0x0000_0100_0000_01b3);
+            h2 = h2.wrapping_add(bits.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            h2 = h2.rotate_left(27).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        }
+        Self {
+            sample_rate,
+            len: samples.len(),
+            hash_a: h1,
+            hash_b: h2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PromptCacheKey {
+    ref_sig: Option<AudioFingerprint>,
+    prompt_sig: Option<AudioFingerprint>,
+    trim_silence_vad: bool,
+}
+
+impl PromptCacheKey {
+    fn from_prompt(vp: &VoicePrompt) -> Self {
+        Self {
+            ref_sig: vp
+                .ref_audio
+                .as_ref()
+                .map(|(samples, sr)| AudioFingerprint::from_pcm(samples, *sr)),
+            prompt_sig: vp
+                .prompt_audio
+                .as_ref()
+                .map(|(samples, sr)| AudioFingerprint::from_pcm(samples, *sr)),
+            trim_silence_vad: vp.trim_silence_vad,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedAudioLatents {
+    ref_feat: Option<Array>,
+    prompt_feat: Option<Array>,
+}
+
+/// Small bounded LRU cache for AudioVAE-encoded reference/prompt audio latents.
+#[derive(Debug)]
+struct PromptCache {
+    capacity: usize,
+    entries: Vec<(PromptCacheKey, CachedAudioLatents)>,
+}
+
+impl PromptCache {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            entries: Vec::new(),
+        }
+    }
+
+    fn get(&mut self, key: &PromptCacheKey) -> Option<CachedAudioLatents> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(pos);
+        let value = entry.1.clone();
+        self.entries.push(entry);
+        Some(value)
+    }
+
+    fn insert(&mut self, key: PromptCacheKey, value: CachedAudioLatents) {
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
+            self.entries.remove(pos);
+        } else if self.entries.len() >= self.capacity {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, value));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_should_distinguish_prompt_fingerprints_and_evict_lru() {
+        let a = AudioFingerprint::from_pcm(&[0.1, -0.2, 0.3], 48_000);
+        let a_same = AudioFingerprint::from_pcm(&[0.1, -0.2, 0.3], 48_000);
+        let a_diff_sample = AudioFingerprint::from_pcm(&[0.1, -0.2, 0.31], 48_000);
+        let a_diff_sr = AudioFingerprint::from_pcm(&[0.1, -0.2, 0.3], 16_000);
+        assert_eq!(a, a_same);
+        assert_ne!(a, a_diff_sample);
+        assert_ne!(a, a_diff_sr);
+
+        let mut cache = PromptCache::new(2);
+        let k1 = PromptCacheKey {
+            ref_sig: Some(a),
+            prompt_sig: None,
+            trim_silence_vad: true,
+        };
+        let k2 = PromptCacheKey {
+            ref_sig: Some(a_diff_sample),
+            prompt_sig: None,
+            trim_silence_vad: true,
+        };
+        let k3 = PromptCacheKey {
+            ref_sig: Some(a_diff_sr),
+            prompt_sig: None,
+            trim_silence_vad: false,
+        };
+        let empty = CachedAudioLatents {
+            ref_feat: None,
+            prompt_feat: None,
+        };
+        cache.insert(k1, empty.clone());
+        cache.insert(k2, empty.clone());
+        // Touch k1 so k2 becomes least recently used.
+        assert!(cache.get(&k1).is_some());
+        cache.insert(k3, empty);
+        assert!(cache.get(&k1).is_some());
+        assert!(cache.get(&k3).is_some());
+        assert!(cache.get(&k2).is_none());
+    }
 }

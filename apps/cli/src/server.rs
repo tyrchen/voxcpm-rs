@@ -434,6 +434,14 @@ async fn synthesize_wav(
     if let Ok(v) = HeaderValue::from_str(&stats.text_tokens.to_string()) {
         headers.insert("x-voxcpm-tokens", v);
     }
+    headers.insert(
+        "x-voxcpm-prompt-cache-hit",
+        HeaderValue::from_static(if stats.prompt_cache_hit {
+            "true"
+        } else {
+            "false"
+        }),
+    );
 
     (StatusCode::OK, headers, wav_bytes).into_response()
 }
@@ -545,20 +553,47 @@ pub async fn run(voices_dir: Option<PathBuf>, args: ServeArgs) -> Result<()> {
     let listener = TcpListener::bind(args.bind)
         .await
         .with_context(|| format!("failed to bind {}", args.bind))?;
+    let local_addr = listener
+        .local_addr()
+        .with_context(|| format!("failed to resolve bound address for {}", args.bind))?;
     info!(
-        url = %format!("http://{}", args.bind),
-        docs_url = %format!("http://{}/docs", args.bind),
+        url = %format!("http://{local_addr}"),
+        docs_url = %format!("http://{local_addr}/docs"),
         "VoxCPM2 MLX Studio WebUI & API ready"
     );
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-            info!("shutdown signal received");
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .context("HTTP server error")?;
 
     handle.shutdown().await;
     Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        let terminate = async {
+            if let Ok(mut sig) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            {
+                let _ = sig.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            () = ctrl_c => info!("SIGINT received, shutting down"),
+            () = terminate => info!("SIGTERM received, shutting down"),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        info!("shutdown signal received");
+    }
 }

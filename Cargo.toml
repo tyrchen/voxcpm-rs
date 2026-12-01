@@ -37,7 +37,7 @@ typed-builder = "0.23.2"
 
 # workspace crates
 voxcpm-au-timepitch = { version = "0.1.0", path = "crates/au-timepitch" }
-voxcpm-rs-core = { version = "0.1.0", path = "crates/core" }
+voxcpm-rs-core = { version = "0.2.0", path = "crates/core" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
