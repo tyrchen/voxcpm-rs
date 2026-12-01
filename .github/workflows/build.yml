@@ -28,8 +28,10 @@ jobs:
         run: rustup toolchain install
       - name: Install nightly rustfmt
         run: rustup toolchain install nightly --profile minimal --component rustfmt
-      - name: Install nextest
-        uses: taiki-e/install-action@nextest
+      - name: Install nextest & cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest,cargo-deny
       - uses: Swatinem/rust-cache@v2
       - name: Check code format
         run: cargo +nightly fmt --all -- --check
@@ -42,18 +44,17 @@ jobs:
       - name: Execute doc tests
         run: cargo test --workspace --all-features --doc
       - name: Check dependencies (advisories, licenses, bans, sources)
-        uses: EmbarkStudios/cargo-deny-action@v2
-      - name: Generate a changelog
-        uses: orhun/git-cliff-action@v4
-        id: git-cliff
+        run: cargo deny check
+      - name: Install git-cliff
         if: startsWith(github.ref, 'refs/tags/')
+        uses: taiki-e/install-action@v2
         with:
-          config: cliff.toml
-          args: -vv --latest --strip header
-        env:
-          OUTPUT: CHANGES.md
+          tool: git-cliff
+      - name: Generate a changelog
+        if: startsWith(github.ref, 'refs/tags/')
+        run: git-cliff --config cliff.toml -vv --latest --strip header --output CHANGES.md
       - name: Release
         uses: softprops/action-gh-release@v3
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          body: ${{ steps.git-cliff.outputs.content }}
+          body_path: CHANGES.md
