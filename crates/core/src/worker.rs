@@ -44,6 +44,9 @@ enum WorkerCommand {
         request: Box<SynthesisRequest>,
         stream_tx: mpsc::Sender<StreamEvent>,
     },
+    Unload {
+        reply: oneshot::Sender<bool>,
+    },
     Shutdown,
 }
 
@@ -54,6 +57,7 @@ pub struct InferenceEngine {
     sample_rate: u32,
     model_id: String,
     shutdown: Arc<AtomicBool>,
+    loaded: Arc<AtomicBool>,
 }
 
 /// Guard returned alongside [`InferenceEngine`] that joins the worker thread on clean shutdown.
@@ -105,16 +109,19 @@ impl InferenceEngine {
         let (ready_tx, ready_rx) = oneshot::channel::<Result<u32>>();
         let shutdown = Arc::new(AtomicBool::new(false));
         let worker_shutdown = Arc::clone(&shutdown);
+        let loaded = Arc::new(AtomicBool::new(false));
+        let worker_loaded = Arc::clone(&loaded);
         let worker_model_id = model_id.clone();
 
         let join_handle = thread::Builder::new()
             .name("voxcpm-mlx-worker".into())
             .spawn(move || {
-                let model = match VoxCpm2Model::from_pretrained(&worker_model_id) {
+                let mut model = match VoxCpm2Model::from_pretrained(&worker_model_id) {
                     Ok(m) => {
                         let sr = m.sample_rate();
+                        worker_loaded.store(true, Ordering::Release);
                         let _ = ready_tx.send(Ok(sr));
-                        m
+                        Some(m)
                     }
                     Err(e) => {
                         let _ = ready_tx.send(Err(e));
@@ -130,18 +137,39 @@ impl InferenceEngine {
                     };
                     match cmd {
                         WorkerCommand::Shutdown => break,
+                        WorkerCommand::Unload { reply } => {
+                            let was_loaded = model.take().is_some();
+                            if was_loaded {
+                                worker_loaded.store(false, Ordering::Release);
+                                let _ = mlx_rs::memory::clear_cache();
+                                info!(
+                                    model = %worker_model_id,
+                                    "unloaded MLX model from memory (will auto-reload on next \
+                                     request)"
+                                );
+                            }
+                            let _ = reply.send(was_loaded);
+                        }
                         WorkerCommand::Synthesize { request, reply } => {
-                            let res = model.synthesize(&request);
+                            let res =
+                                ensure_model_loaded(&mut model, &worker_model_id, &worker_loaded)
+                                    .and_then(|m| m.synthesize(&request));
                             let _ = mlx_rs::memory::clear_cache();
                             let _ = reply.send(res);
                         }
                         WorkerCommand::SynthesizeStream { request, stream_tx } => {
-                            let res = model.synthesize_streaming(&request, |chunk| {
-                                if worker_shutdown.load(Ordering::Relaxed) {
-                                    return false;
-                                }
-                                stream_tx.blocking_send(StreamEvent::Chunk(chunk)).is_ok()
-                            });
+                            let res =
+                                ensure_model_loaded(&mut model, &worker_model_id, &worker_loaded)
+                                    .and_then(|m| {
+                                        m.synthesize_streaming(&request, |chunk| {
+                                            if worker_shutdown.load(Ordering::Relaxed) {
+                                                return false;
+                                            }
+                                            stream_tx
+                                                .blocking_send(StreamEvent::Chunk(chunk))
+                                                .is_ok()
+                                        })
+                                    });
                             let _ = mlx_rs::memory::clear_cache();
                             match res {
                                 Ok(stats) => {
@@ -156,6 +184,9 @@ impl InferenceEngine {
                     }
                 }
 
+                drop(model);
+                worker_loaded.store(false, Ordering::Release);
+                let _ = mlx_rs::memory::clear_cache();
                 info!("pinned MLX worker thread stopped cleanly");
             })
             .map_err(|e| VoxCpmError::Io {
@@ -172,6 +203,7 @@ impl InferenceEngine {
             sample_rate,
             model_id,
             shutdown,
+            loaded,
         };
 
         Ok(EngineHandle {
@@ -190,6 +222,29 @@ impl InferenceEngine {
     #[must_use]
     pub fn model_id(&self) -> &str {
         &self.model_id
+    }
+
+    /// Whether model weights are currently resident in MLX memory (`false` after [`Self::unload`]).
+    #[must_use]
+    pub fn is_loaded(&self) -> bool {
+        self.loaded.load(Ordering::Acquire)
+    }
+
+    /// Drop the resident [`VoxCpm2Model`] and flush the MLX buffer cache to reclaim unified
+    /// memory while keeping the worker thread alive.
+    ///
+    /// The model is reloaded transparently on the next [`Self::synthesize`] or
+    /// [`Self::synthesize_stream`] call. Returns `true` if the model was loaded and has now been
+    /// unloaded, or `false` if it was already unloaded.
+    pub async fn unload(&self) -> Result<bool> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(WorkerCommand::Unload { reply: reply_tx })
+            .await
+            .map_err(|_| VoxCpmError::WorkerClosed("worker command channel closed".into()))?;
+        reply_rx
+            .await
+            .map_err(|_| VoxCpmError::WorkerClosed("worker dropped unload response".into()))
     }
 
     /// Submit a non-streaming synthesis request and await the complete PCM audio + stats.
@@ -230,4 +285,19 @@ impl InferenceEngine {
             .map_err(|_| VoxCpmError::WorkerClosed("worker command channel closed".into()))?;
         Ok(stream_rx)
     }
+}
+
+fn ensure_model_loaded<'a>(
+    slot: &'a mut Option<VoxCpm2Model>,
+    model_id: &str,
+    loaded: &AtomicBool,
+) -> Result<&'a VoxCpm2Model> {
+    if slot.is_none() {
+        info!(model = %model_id, "reloading MLX model on demand");
+        let model = VoxCpm2Model::from_pretrained(model_id)?;
+        *slot = Some(model);
+        loaded.store(true, Ordering::Release);
+    }
+    slot.as_ref()
+        .ok_or_else(|| VoxCpmError::WorkerClosed("model slot unexpectedly empty".into()))
 }

@@ -16,6 +16,18 @@ info:
 serve:
 	@cargo run --release --bin voxcpm -- serve --model 8bit
 
+daemon-start:
+	@cargo run --release --bin voxcpm -- daemon start --model 8bit
+
+daemon-stop:
+	@cargo run --release --bin voxcpm -- daemon stop
+
+daemon-status:
+	@cargo run --release --bin voxcpm -- daemon status
+
+daemon-logs:
+	@cargo run --release --bin voxcpm -- daemon logs -f
+
 check:
 	@cargo check --workspace --all-targets --all-features
 
@@ -72,4 +84,4 @@ release:
 update-submodule:
 	@git submodule update --init --recursive --remote
 
-.PHONY: build build-release download-8bit download-4bit info serve check fmt lint test audit ci doc-backend check-agent-sync release update-submodule
+.PHONY: build build-release download-8bit download-4bit info serve daemon-start daemon-stop daemon-status daemon-logs check fmt lint test audit ci doc-backend check-agent-sync release update-submodule

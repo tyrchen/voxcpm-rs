@@ -1,32 +1,52 @@
-//! `voxcpm` — Unified Apple Silicon MLX CLI, Studio WebUI, and HTTP streaming server for VoxCPM2.
+//! `voxcpm` — Unified Apple Silicon MLX CLI, background daemon, Studio WebUI, and HTTP streaming
+//! server for VoxCPM2.
 
+mod client;
+mod daemon;
 mod playback;
 mod server;
 
 use std::{
     io::{self, Read, Write},
     path::PathBuf,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::{Args, Parser, Subcommand};
+use futures_util::StreamExt;
 use tracing_subscriber::EnvFilter;
 use voxcpm_rs_core::{
     BUILTIN_PRESETS, DEFAULT_MODEL_REPO, DEFAULT_QUEUE_CAPACITY, InferenceEngine, SaveVoiceInput,
-    StreamEvent, SynthesisRequest, VoiceName, VoicePrompt, VoiceStore, audio::write_wav_pcm16,
-    expand_model_shorthand, resolve_model_files,
+    StreamEvent, SynthesisRequest, VoiceName, VoiceProfileMeta, VoicePrompt, VoiceStore,
+    audio::write_wav_pcm16, expand_model_shorthand, resolve_model_files,
+};
+
+use crate::{
+    client::{HealthResponse, Pcm16StreamDecoder, SaveVoiceRequest, TtsRequest, VoxCpmClient},
+    daemon::format_duration_secs,
 };
 
 #[derive(Debug, Parser)]
 #[command(
     name = "voxcpm",
     version = env!("CARGO_PKG_VERSION"),
-    about = "Apple Silicon MLX local TTS, voice cloning CLI & Studio WebUI server for VoxCPM2"
+    about = "Apple Silicon MLX local TTS, background daemon, voice cloning CLI & Studio WebUI \
+             server for VoxCPM2"
 )]
 struct Cli {
     /// Directory storing reusable saved voice profiles (default: ~/.voxcpm/voices).
     #[arg(long, global = true, env = "VOXCPM_VOICES_DIR")]
     voices_dir: Option<PathBuf>,
+
+    /// Target a running `voxcpm` HTTP server (e.g. `http://127.0.0.1:8080`). Fails if unreachable.
+    #[arg(long, global = true, env = "VOXCPM_SERVER", conflicts_with = "local")]
+    server: Option<String>,
+
+    /// Force local in-process model execution (skip automatic local daemon discovery).
+    #[arg(long, global = true, conflicts_with = "server")]
+    local: bool,
 
     #[command(subcommand)]
     command: Command,
@@ -34,11 +54,18 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Start the embedded Studio WebUI (`/`), interactive docs (`/docs`), and HTTP streaming API.
+    /// Start the foreground Studio WebUI (`/`), interactive docs (`/docs`), and HTTP streaming API.
     #[command(alias = "server")]
     Serve(server::ServeArgs),
 
-    /// Synthesize speech from text (zero-shot, voice design, reference clone, or continuation).
+    /// Manage the persistent background `voxcpm` daemon (`start`, `stop`, `restart`, `status`,
+    /// `logs`).
+    Daemon {
+        #[command(subcommand)]
+        action: daemon::DaemonAction,
+    },
+
+    /// Synthesize speech from text (auto-uses running local daemon, `--server`, or local MLX).
     #[command(alias = "synth")]
     Speak(Box<SpeakArgs>),
 
@@ -54,13 +81,13 @@ enum Command {
     /// Pre-download a VoxCPM2 MLX checkpoint from HuggingFace Hub into the local cache.
     Download(DownloadArgs),
 
-    /// Print Apple Silicon MLX Metal runtime & default model information.
+    /// Print Apple Silicon MLX Metal runtime, default model, and daemon status information.
     Info,
 }
 
 #[derive(Debug, Subcommand)]
 enum VoiceAction {
-    /// List all saved voices in the local voice library.
+    /// List all saved voices in the voice library.
     List,
     /// Save or update a reusable cloned/designed voice profile.
     Save(VoiceSaveArgs),
@@ -124,10 +151,11 @@ struct SpeakArgs {
     play: bool,
 
     /// Model repo ID, shorthand (`8bit`, `4bit`, `bf16`), or local directory path.
-    #[arg(long, short = 'm', default_value = DEFAULT_MODEL_REPO, env = "VOXCPM_MODEL")]
-    model: String,
+    /// When omitted, reuses any running local daemon or defaults to `8bit`.
+    #[arg(long, short = 'm', env = "VOXCPM_MODEL")]
+    model: Option<String>,
 
-    /// Use a saved voice profile from the local voice library (`voxcpm voice list`).
+    /// Use a saved voice profile from the voice library (`voxcpm voice list`).
     #[arg(long, short = 'v')]
     voice: Option<String>,
 
@@ -285,16 +313,31 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Serve(args) => server::run(cli.voices_dir, args).await,
-        Command::Info => run_info(cli.voices_dir),
-        Command::Presets => run_presets(),
+        Command::Daemon { action } => daemon::run_daemon(cli.voices_dir, action).await,
+        Command::Info => run_info(cli.server, cli.local, cli.voices_dir).await,
+        Command::Presets => run_presets(cli.server).await,
         Command::Download(args) => run_download(args),
-        Command::Voice { action } => run_voice(cli.voices_dir, action).await,
-        Command::Speak(args) => run_speak(cli.voices_dir, *args).await,
+        Command::Voice { action } => run_voice(cli.server, cli.voices_dir, action).await,
+        Command::Speak(args) => run_speak(cli.server, cli.local, cli.voices_dir, *args).await,
     }
 }
 
-fn run_info(voices_dir: Option<PathBuf>) -> Result<()> {
+async fn run_info(
+    server_url: Option<String>,
+    force_local: bool,
+    voices_dir: Option<PathBuf>,
+) -> Result<()> {
     let voices_path = voices_dir.unwrap_or_else(VoiceStore::default_dir);
+    let remote_status = if let Some(url) = &server_url {
+        let client = VoxCpmClient::new(url)?;
+        let health = client.health(Duration::from_secs(5)).await?;
+        Some((client.base_url().to_owned(), health))
+    } else if !force_local {
+        daemon::discover_local_server().await
+    } else {
+        None
+    };
+
     let mut out = io::stdout().lock();
     writeln!(
         out,
@@ -311,10 +354,57 @@ fn run_info(voices_dir: Option<PathBuf>) -> Result<()> {
     writeln!(out, "Metal enabled : {}", cfg!(target_os = "macos"))?;
     let active_mb = mlx_rs::memory::active_memory().unwrap_or(0) as f64 / (1024.0 * 1024.0);
     writeln!(out, "MLX active mem: {active_mb:.2} MiB")?;
+    match remote_status {
+        Some((url, h)) => {
+            let model_state = if h.model_loaded { "loaded" } else { "unloaded" };
+            let idle_info = match (h.model_loaded, h.idle_timeout_secs) {
+                (true, Some(limit)) => format!(
+                    "model={model_state}, unload in {}",
+                    format_duration_secs(limit.saturating_sub(h.idle_secs))
+                ),
+                (false, Some(_)) => format!("model={model_state}, auto-reloads on request"),
+                (_, None) => format!("model={model_state}, keep-alive"),
+            };
+            writeln!(
+                out,
+                "Active server : {url} (mode={}, pid={}, {}, {idle_info})",
+                h.mode, h.pid, h.model
+            )?;
+        }
+        None => {
+            writeln!(
+                out,
+                "Active server : not running (start with `voxcpm daemon start`)"
+            )?;
+        }
+    }
     Ok(())
 }
 
-fn run_presets() -> Result<()> {
+async fn run_presets(server_url: Option<String>) -> Result<()> {
+    if let Some(url) = server_url {
+        let client = VoxCpmClient::new(&url)?;
+        let presets = client.presets().await?;
+        let mut out = io::stdout().lock();
+        writeln!(
+            out,
+            "{:<20} {:<15} {:<38} INSTRUCT",
+            "ID", "CATEGORY", "LABEL (EN / 中文)"
+        )?;
+        writeln!(out, "{}", "-".repeat(110))?;
+        for preset in presets {
+            writeln!(
+                out,
+                "{:<20} {:<15} {:<38} {}",
+                preset.id,
+                preset.category,
+                format!("{} / {}", preset.label, preset.label_zh),
+                preset.instruct
+            )?;
+        }
+        return Ok(());
+    }
+
     let mut out = io::stdout().lock();
     writeln!(
         out,
@@ -335,48 +425,89 @@ fn run_presets() -> Result<()> {
     Ok(())
 }
 
-async fn run_voice(voices_dir: Option<PathBuf>, action: VoiceAction) -> Result<()> {
+fn print_voice_list(profiles: &[VoiceProfileMeta], location: &str) -> Result<()> {
+    let mut out = io::stdout().lock();
+    if profiles.is_empty() {
+        writeln!(
+            out,
+            "No saved voices in {location}. Use `voxcpm voice save <name> --ref-audio <wav>` to \
+             add one."
+        )?;
+        return Ok(());
+    }
+    writeln!(
+        out,
+        "{:<22} {:<8} {:<10} {:<6} DESCRIPTION / INSTRUCT",
+        "NAME", "REF", "PROMPT", "VAD"
+    )?;
+    writeln!(out, "{}", "-".repeat(88))?;
+    for p in profiles {
+        let ref_str = p
+            .ref_duration_secs
+            .map_or_else(|| "-".to_string(), |d| format!("{d:.1}s"));
+        let prompt_str = p
+            .prompt_duration_secs
+            .map_or_else(|| "-".to_string(), |d| format!("{d:.1}s"));
+        let note = p
+            .description
+            .as_deref()
+            .or(p.instruct.as_deref())
+            .unwrap_or("");
+        writeln!(
+            out,
+            "{:<22} {:<8} {:<10} {:<6} {note}",
+            p.name.as_str(),
+            ref_str,
+            prompt_str,
+            if p.trim_silence_vad { "on" } else { "off" }
+        )?;
+    }
+    Ok(())
+}
+
+fn print_voice_detail(meta: &VoiceProfileMeta) -> Result<()> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "Name        : {}", meta.name)?;
+    if let Some(d) = &meta.description {
+        writeln!(out, "Description : {d}")?;
+    }
+    if let Some(i) = &meta.instruct {
+        writeln!(out, "Instruct    : {i}")?;
+    }
+    writeln!(
+        out,
+        "Ref audio   : {}",
+        meta.ref_duration_secs
+            .map_or_else(|| "none".into(), |d| format!("{d:.2}s"))
+    )?;
+    writeln!(
+        out,
+        "Prompt audio: {}",
+        meta.prompt_duration_secs
+            .map_or_else(|| "none".into(), |d| format!("{d:.2}s"))
+    )?;
+    if let Some(pt) = &meta.prompt_text {
+        writeln!(out, "Prompt text : {pt}")?;
+    }
+    writeln!(out, "VAD trim    : {}", meta.trim_silence_vad)?;
+    Ok(())
+}
+
+async fn run_voice(
+    server_url: Option<String>,
+    voices_dir: Option<PathBuf>,
+    action: VoiceAction,
+) -> Result<()> {
+    if let Some(url) = server_url {
+        let client = VoxCpmClient::new(&url)?;
+        return run_voice_via_http(&client, action).await;
+    }
+
     let store = open_voice_store(voices_dir)?;
     match action {
         VoiceAction::List => {
             let profiles = store.list()?;
-            let mut out = io::stdout().lock();
-            if profiles.is_empty() {
-                writeln!(
-                    out,
-                    "No saved voices in {}. Use `voxcpm voice save <name> --ref-audio <wav>` to \
-                     add one.",
-                    store.root().display()
-                )?;
-                return Ok(());
-            }
-            writeln!(
-                out,
-                "{:<22} {:<8} {:<10} {:<6} DESCRIPTION / INSTRUCT",
-                "NAME", "REF", "PROMPT", "VAD"
-            )?;
-            writeln!(out, "{}", "-".repeat(88))?;
-            for p in profiles {
-                let ref_str = p
-                    .ref_duration_secs
-                    .map_or_else(|| "-".to_string(), |d| format!("{d:.1}s"));
-                let prompt_str = p
-                    .prompt_duration_secs
-                    .map_or_else(|| "-".to_string(), |d| format!("{d:.1}s"));
-                let note = p
-                    .description
-                    .as_deref()
-                    .or(p.instruct.as_deref())
-                    .unwrap_or("");
-                writeln!(
-                    out,
-                    "{:<22} {:<8} {:<10} {:<6} {note}",
-                    p.name.as_str(),
-                    ref_str,
-                    prompt_str,
-                    if p.trim_silence_vad { "on" } else { "off" }
-                )?;
-            }
+            print_voice_list(&profiles, &store.root().display().to_string())?;
         }
         VoiceAction::Save(args) => {
             let name = VoiceName::parse(&args.name)?;
@@ -420,36 +551,77 @@ async fn run_voice(voices_dir: Option<PathBuf>, action: VoiceAction) -> Result<(
         VoiceAction::Show { name } => {
             let name = VoiceName::parse(&name)?;
             let meta = store.get(&name)?;
-            let mut out = io::stdout().lock();
-            writeln!(out, "Name        : {}", meta.name)?;
-            if let Some(d) = meta.description {
-                writeln!(out, "Description : {d}")?;
-            }
-            if let Some(i) = meta.instruct {
-                writeln!(out, "Instruct    : {i}")?;
-            }
-            writeln!(
-                out,
-                "Ref audio   : {}",
-                meta.ref_duration_secs
-                    .map_or_else(|| "none".into(), |d| format!("{d:.2}s"))
-            )?;
-            writeln!(
-                out,
-                "Prompt audio: {}",
-                meta.prompt_duration_secs
-                    .map_or_else(|| "none".into(), |d| format!("{d:.2}s"))
-            )?;
-            if let Some(pt) = meta.prompt_text {
-                writeln!(out, "Prompt text : {pt}")?;
-            }
-            writeln!(out, "VAD trim    : {}", meta.trim_silence_vad)?;
+            print_voice_detail(&meta)?;
         }
         VoiceAction::Delete { name } => {
             let name = VoiceName::parse(&name)?;
             store.delete(&name)?;
             let mut out = io::stdout().lock();
             writeln!(out, "Deleted voice '{name}'")?;
+        }
+    }
+    Ok(())
+}
+
+async fn run_voice_via_http(client: &VoxCpmClient, action: VoiceAction) -> Result<()> {
+    match action {
+        VoiceAction::List => {
+            let profiles = client.list_voices().await?;
+            print_voice_list(&profiles, client.base_url())?;
+        }
+        VoiceAction::Save(args) => {
+            let _ = VoiceName::parse(&args.name)?;
+            let ref_audio_wav_base64 = match &args.ref_audio {
+                Some(p) => {
+                    let bytes = tokio::fs::read(p)
+                        .await
+                        .with_context(|| format!("failed to read {}", p.display()))?;
+                    Some(BASE64.encode(bytes))
+                }
+                None => None,
+            };
+            let prompt_audio_wav_base64 = match &args.prompt_audio {
+                Some(p) => {
+                    let bytes = tokio::fs::read(p)
+                        .await
+                        .with_context(|| format!("failed to read {}", p.display()))?;
+                    Some(BASE64.encode(bytes))
+                }
+                None => None,
+            };
+            let meta = client
+                .save_voice(&SaveVoiceRequest {
+                    name: args.name,
+                    description: args.description,
+                    instruct: args.instruct,
+                    ref_audio_wav_base64,
+                    prompt_audio_wav_base64,
+                    prompt_text: args.prompt_text,
+                    trim_silence_vad: !args.no_trim_silence,
+                })
+                .await?;
+            let mut out = io::stdout().lock();
+            writeln!(
+                out,
+                "Saved voice '{}' on {} (ref={}, prompt={})",
+                meta.name,
+                client.base_url(),
+                meta.ref_duration_secs
+                    .map_or_else(|| "none".into(), |d| format!("{d:.2}s")),
+                meta.prompt_duration_secs
+                    .map_or_else(|| "none".into(), |d| format!("{d:.2}s")),
+            )?;
+        }
+        VoiceAction::Show { name } => {
+            let parsed = VoiceName::parse(&name)?;
+            let meta = client.get_voice(parsed.as_str()).await?;
+            print_voice_detail(&meta)?;
+        }
+        VoiceAction::Delete { name } => {
+            let parsed = VoiceName::parse(&name)?;
+            client.delete_voice(parsed.as_str()).await?;
+            let mut out = io::stdout().lock();
+            writeln!(out, "Deleted voice '{}' on {}", parsed, client.base_url())?;
         }
     }
     Ok(())
@@ -474,14 +646,220 @@ fn run_download(args: DownloadArgs) -> Result<()> {
     Ok(())
 }
 
-async fn run_speak(voices_dir: Option<PathBuf>, args: SpeakArgs) -> Result<()> {
+async fn run_speak(
+    server_url: Option<String>,
+    force_local: bool,
+    voices_dir: Option<PathBuf>,
+    args: SpeakArgs,
+) -> Result<()> {
     if args.output.is_none() && !args.play {
         bail!("specify --output <path.wav> and/or --play");
     }
+    if args.prompt_audio.is_some() && args.prompt_text.is_none() {
+        bail!("--prompt-text is required when --prompt-audio is specified");
+    }
 
     let text = read_input_text(&args).await?;
+
+    // 1. Explicit `--server` / `VOXCPM_SERVER`: always call HTTP, never silently fall back.
+    if let Some(url) = server_url {
+        let client = VoxCpmClient::new(&url)?;
+        let health = client.health(Duration::from_secs(5)).await?;
+        if let Some(req_model) = &args.model {
+            let expanded = expand_model_shorthand(req_model);
+            if expanded != health.model {
+                let mut err = io::stderr().lock();
+                writeln!(
+                    err,
+                    "Note: server at {} is serving '{}' (requested '{}'); proceeding with server \
+                     model",
+                    client.base_url(),
+                    health.model,
+                    expanded
+                )?;
+            }
+        }
+        return speak_via_http(&client, &health, text, &args).await;
+    }
+
+    // 2. Auto-discovery when `--local` is not specified.
+    if !force_local && let Some((url, health)) = daemon::discover_local_server().await {
+        let model_matches = match &args.model {
+            None => true,
+            Some(req_model) => expand_model_shorthand(req_model) == health.model,
+        };
+        if model_matches {
+            let client = VoxCpmClient::new(&url)?;
+            return speak_via_http(&client, &health, text, &args).await;
+        }
+        if let Some(req_model) = &args.model {
+            let mut err = io::stderr().lock();
+            writeln!(
+                err,
+                "Note: running local server uses '{}', requested '{}'; running locally",
+                health.model,
+                expand_model_shorthand(req_model)
+            )?;
+        }
+    }
+
+    // 3. Standalone in-process MLX execution.
+    speak_local(voices_dir, text, args).await
+}
+
+async fn speak_via_http(
+    client: &VoxCpmClient,
+    health: &HealthResponse,
+    text: String,
+    args: &SpeakArgs,
+) -> Result<()> {
+    let ref_audio_wav_base64 = match &args.ref_audio {
+        Some(path) => {
+            let bytes = tokio::fs::read(path)
+                .await
+                .with_context(|| format!("failed to read ref audio {}", path.display()))?;
+            Some(BASE64.encode(bytes))
+        }
+        None => None,
+    };
+    let prompt_audio_wav_base64 = match &args.prompt_audio {
+        Some(path) => {
+            let bytes = tokio::fs::read(path)
+                .await
+                .with_context(|| format!("failed to read prompt audio {}", path.display()))?;
+            Some(BASE64.encode(bytes))
+        }
+        None => None,
+    };
+
+    let payload = TtsRequest {
+        text,
+        instruct: args.instruct.clone(),
+        preset: args.preset.clone(),
+        voice: args.voice.clone(),
+        ref_audio_wav_base64,
+        prompt_audio_wav_base64,
+        prompt_text: args.prompt_text.clone(),
+        trim_silence_vad: !args.no_trim_silence,
+        steps: args.steps,
+        cfg: args.cfg,
+        use_cfg_zero_star: !args.no_cfg_zero_star,
+        temperature: args.temperature,
+        speed: args.speed,
+        preserve_pitch: !args.no_preserve_pitch,
+        pitch_semitones: args.pitch,
+        max_tokens: args.max_tokens,
+        seed: args.seed,
+        auto_chunk: !args.no_chunk,
+        chunk_max_units: args.chunk_max_units,
+        stream_chunk_patches: args.stream_chunk_patches,
+    };
+
+    let sample_rate = health.sample_rate.max(1);
+    let use_stream = args.stream || args.play;
+    let start = Instant::now();
+
+    if use_stream {
+        let player = if args.play {
+            Some(playback::StreamingPlayer::open(sample_rate)?)
+        } else {
+            None
+        };
+
+        let resp = client.synthesize_stream(&payload).await?;
+        let mut stream = resp.bytes_stream();
+        let mut decoder = Pcm16StreamDecoder::default();
+        let mut collected: Vec<f32> = Vec::new();
+        let mut total_samples: usize = 0;
+        let mut ttfa: Option<Duration> = None;
+
+        while let Some(chunk_res) = stream.next().await {
+            let bytes = chunk_res.context("interrupted while reading PCM stream from server")?;
+            let samples = decoder.decode_chunk(&bytes);
+            if samples.is_empty() {
+                continue;
+            }
+            if ttfa.is_none() {
+                ttfa = Some(start.elapsed());
+            }
+            total_samples = total_samples.saturating_add(samples.len());
+            if let Some(p) = &player {
+                p.push(&samples)?;
+            }
+            if args.output.is_some() {
+                collected.extend_from_slice(&samples);
+            }
+        }
+
+        let elapsed = start.elapsed();
+        if let Some(p) = &player {
+            p.drain().await;
+        }
+        if let Some(out_path) = &args.output {
+            write_wav_pcm16(out_path, &collected, sample_rate)
+                .with_context(|| format!("failed to write {}", out_path.display()))?;
+        }
+
+        let audio_secs = total_samples as f64 / f64::from(sample_rate);
+        let rtf = if audio_secs > 0.0 {
+            elapsed.as_secs_f64() / audio_secs
+        } else {
+            0.0
+        };
+        let mut err = io::stderr().lock();
+        writeln!(
+            err,
+            "Done (via {}) | audio={:.2}s | ttfa={}ms | elapsed={:.2}s | RTF={:.3} (<1.0 faster \
+             than realtime)",
+            client.base_url(),
+            audio_secs,
+            ttfa.unwrap_or(elapsed).as_millis(),
+            elapsed.as_secs_f64(),
+            rtf,
+        )?;
+        if let Some(out_path) = &args.output {
+            writeln!(err, "Saved: {}", out_path.display())?;
+        }
+        return Ok(());
+    }
+
+    let wav_resp = client.synthesize_wav(&payload).await?;
+    let elapsed = start.elapsed();
+    if let Some(out_path) = &args.output {
+        tokio::fs::write(out_path, &wav_resp.wav_bytes)
+            .await
+            .with_context(|| format!("failed to write {}", out_path.display()))?;
+    }
+
+    let t = wav_resp.telemetry;
+    let cache_tag = match t.prompt_cache_hit {
+        Some(true) => " | prompt_cache=hit",
+        Some(false) => " | prompt_cache=miss",
+        None => "",
+    };
+    let mut err = io::stderr().lock();
+    writeln!(
+        err,
+        "Done (via {}) | audio={:.2}s | ttfa={}ms | elapsed={:.2}s | RTF={:.3} | patches={} | \
+         peak_mem={:.2} GB{cache_tag}",
+        client.base_url(),
+        t.duration_secs.unwrap_or(0.0),
+        t.ttfa_ms.unwrap_or(0),
+        elapsed.as_secs_f64(),
+        t.rtf.unwrap_or(0.0),
+        t.patches.unwrap_or(0),
+        t.peak_memory_mb.unwrap_or(0.0) / 1000.0,
+    )?;
+    if let Some(out_path) = &args.output {
+        writeln!(err, "Saved: {}", out_path.display())?;
+    }
+    Ok(())
+}
+
+async fn speak_local(voices_dir: Option<PathBuf>, text: String, args: SpeakArgs) -> Result<()> {
     let inline_prompt = build_voice_prompt(&args)?;
-    let model_spec = expand_model_shorthand(&args.model);
+    let model_arg = args.model.as_deref().unwrap_or(DEFAULT_MODEL_REPO);
+    let model_spec = expand_model_shorthand(model_arg);
 
     let mut req = SynthesisRequest::builder()
         .text(text)

@@ -19,25 +19,30 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 cpal = "0.18.2"
 dirs = "6.0.0"
 futures-core = "0.3.34"
+futures-util = { version = "0.3.34", default-features = false }
+getrandom = "0.4.3"
 hf-hub = { version = "1.0.0", default-features = false, features = ["rustls-tls", "blocking"] }
 hound = "3.5.1"
 mlx-rs = { version = "0.34.0", features = ["metal", "accelerate", "safetensors"] }
 objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["AUComponent", "AudioComponent", "AudioUnitParameters", "AudioUnitProperties", "objc2-core-audio-types"] }
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["CoreAudioBaseTypes"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream"] }
 rstest = "0.29.1"
 rubato = "5.1.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+subtle = "2.6.1"
 thiserror = "2.0.21"
 tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"] }
-tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "signal", "net", "fs"] }
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "signal", "net", "fs", "io-util", "process"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 typed-builder = "0.23.2"
+url = "2.5.9"
 
 # workspace crates
 voxcpm-au-timepitch = { version = "0.1.0", path = "crates/au-timepitch" }
-voxcpm-rs-core = { version = "0.2.0", path = "crates/core" }
+voxcpm-rs-core = { version = "0.3.0", path = "crates/core" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

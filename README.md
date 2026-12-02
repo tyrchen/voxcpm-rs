@@ -55,7 +55,7 @@ flowchart LR
 | --- | --- | --- |
 | [`crates/core`](crates/core) (`voxcpm-rs-core`) | Library | 核心 MLX 模型、Tokenizer、分段器、内置预设、共享 `VoiceStore`、`InferenceEngine` Actor（100% 安全 Rust） |
 | [`crates/au-timepitch`](crates/au-timepitch) (`voxcpm-au-timepitch`) | Library (FFI) | macOS `AudioToolbox` `AUNewTimePitch` & `AUVarispeed` 的 RAII 安全流式封装 |
-| [`apps/cli`](apps/cli) (`voxcpm-cli` → `voxcpm`) | Binary | 统一命令行工具（`speak` / `voice` / `presets` / `download` / `info`）+ 内嵌 Studio WebUI 与流式 HTTP API（`voxcpm serve`） |
+| [`apps/cli`](apps/cli) (`voxcpm-cli` → `voxcpm`) | Binary | 统一命令行工具（`speak` / `daemon` / `voice` / `presets` / `download` / `info`，支持自动路由到常驻后台服务）+ 内嵌 Studio WebUI 与流式 HTTP API（`voxcpm serve`） |
 
 ---
 
@@ -74,7 +74,7 @@ flowchart LR
 
 > **运行要求**：Apple Silicon Mac（M1/M2/M3/M4/M5），macOS，Rust 2024 edition（见 [`rust-toolchain.toml`](rust-toolchain.toml)）。首次运行会自动从 HuggingFace Hub 下载并缓存默认模型 `mlx-community/VoxCPM2-8bit`（约 3.2 GB）。
 
-### 方式一：安装统一 CLI 并启动 WebUI / `/docs`
+### 方式一：安装统一 CLI 并启动后台 Daemon 或前台 WebUI
 
 只需安装 **一个** 二进制 `voxcpm`：
 
@@ -82,14 +82,23 @@ flowchart LR
 # 从 crates.io 安装（或本地 cargo install --path apps/cli）
 cargo install voxcpm-cli
 
-# 启动内置 Studio WebUI + 交互式文档 + HTTP 流式服务（默认 http://127.0.0.1:8080）
-voxcpm serve
-# 本地源码开发可直接运行：make serve
+# 推荐：启动后台常驻守护进程（默认空闲 30 分钟自动卸载模型权重释放内存，服务保持在线，下次请求自动热重加载）
+voxcpm daemon start                      # 等价于 --model 8bit --idle-timeout 30m
+voxcpm daemon status                     # 查看 PID、模型驻留状态、空闲卸载倒计时、请求计数
+voxcpm daemon logs -f                    # 实时查看后台日志 (~/.voxcpm/daemon.log)
+voxcpm daemon restart -m 4bit            # 切换模型并重启
+voxcpm daemon stop                       # 优雅停机（支持 --force）
+
+# 或者前台运行内置 Studio WebUI + 交互式文档 + HTTP 流式服务（默认 http://127.0.0.1:8080）
+voxcpm serve                             # 前台模式默认常驻不卸载，也支持 --idle-timeout 30m
+# 本地源码开发可直接运行：make serve 或 make daemon-start
 ```
 
 启动后浏览器访问：
 - **语音工作台 & 声音克隆向导**：`http://127.0.0.1:8080/`
 - **交互式 HTTP API / Rust Crate / CLI 文档与在线试调**：`http://127.0.0.1:8080/docs`
+
+> **CLI 自动路由**：运行 `voxcpm speak` 时会自动探测本地已启动的 `voxcpm daemon` 或 `voxcpm serve`（通过 `~/.voxcpm/daemon.json` 与 `/health`），热复用模型与 `PromptCache`，无需每次冷加载权重；若未启动则自动退回单次本地直跑。也可通过 `--server http://host:8080`（或 `VOXCPM_SERVER`）强制指向指定/远程服务，或用 `--local` 强制本地直跑。
 
 ### 方式二：本地 CLI（`voxcpm`）
 
@@ -270,7 +279,11 @@ let req = SynthesisRequest::builder()
 
 ```bash
 make build-release  # 构建全工作区 release 二进制
-make serve          # 启动 WebUI + HTTP 服务 (http://127.0.0.1:8080)
+make serve          # 前台启动 WebUI + HTTP 服务 (http://127.0.0.1:8080)
+make daemon-start   # 后台启动常驻 daemon（默认空闲 30m 自动卸载模型，下次请求自动重载）
+make daemon-status  # 查看 daemon 运行状态与模型驻留/卸载倒计时
+make daemon-logs    # 跟踪查看 daemon 日志
+make daemon-stop    # 优雅停止 daemon
 make fmt            # cargo +nightly fmt
 make lint           # fmt check + clippy -D warnings
 make test           # nextest + doc tests

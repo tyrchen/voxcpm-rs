@@ -3933,25 +3933,32 @@ dependencies = [
 
 [[package]]
 name = "voxcpm-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
  "clap",
  "cpal",
+ "dirs",
  "futures-core",
+ "futures-util",
+ "getrandom 0.4.3",
  "mlx-rs",
+ "reqwest",
  "serde",
+ "serde_json",
+ "subtle",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "voxcpm-rs-core",
 ]
 
 [[package]]
 name = "voxcpm-rs-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dirs",
  "hf-hub",

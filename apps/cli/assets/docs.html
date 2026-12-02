@@ -379,11 +379,21 @@ async fn main() -> Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
       <p data-i18n="cliSub"></p>
       <div class="code-wrap">
         <button type="button" class="copy-btn" data-copy="codeCliRef"></button>
-        <pre id="codeCliRef"># 1. Start the Studio WebUI (/), interactive docs (/docs), and HTTP streaming API
+        <pre id="codeCliRef"># 1. Start a persistent background daemon (unloads MLX weights after 30m idle; auto-reloads on next request)
+voxcpm daemon start --model 8bit --idle-timeout 30m
+voxcpm daemon status
+voxcpm daemon logs -f
+voxcpm daemon stop
+
+# Or run the Studio WebUI (/), docs (/docs), and HTTP API in the foreground
 voxcpm serve --bind 127.0.0.1:8080
 
-# 2. Speak with real-time playback at 1.2x (Apple AUNewTimePitch Preserve Pitch ON by default)
+# 2. Speak with real-time playback at 1.2x (auto-uses running daemon or falls back to local MLX)
 voxcpm speak "你好世界，这是一点二倍速原音调测试。" --preset podcast-male -s 1.2 --play -o out.wav
+
+# Force a remote/specific server or force standalone local execution
+voxcpm --server http://127.0.0.1:8080 speak "远程或指定服务端合成。" --play
+voxcpm --local speak "跳过守护进程，单次本地直跑。" -o local.wav
 
 # 3. Use a saved cloned voice from ~/.voxcpm/voices (shared with WebUI)
 voxcpm voice list
@@ -515,7 +525,7 @@ voxcpm info</pre>
       archCratesTitle: 'Workspace 模块划分',
       cCore: '纯安全 Rust 核心库（模型、Tokenizer、VoiceStore、预设、Pinned MLX Actor）',
       cAu: '极薄独立 FFI 封装，隔离 macOS AudioToolbox AUNewTimePitch / AUVarispeed',
-      cCli: '统一二进制：本地 CLI（speak / voice / presets / download / info）+ 内嵌 Studio WebUI 与 HTTP API（voxcpm serve）',
+      cCli: '统一二进制：本地 CLI（speak / daemon / voice / presets / download / info）+ 内嵌 Studio WebUI 与 HTTP API（voxcpm serve）',
       copy: '复制', copied: '已复制！',
     },
     en: {
@@ -580,7 +590,7 @@ voxcpm info</pre>
       archCratesTitle: 'Workspace Crates',
       cCore: '100% safe Rust core engine (MLX model, tokenizer, VoiceStore, presets, pinned actor)',
       cAu: 'Thin isolated FFI wrapper around macOS AudioToolbox AUNewTimePitch & AUVarispeed',
-      cCli: 'Unified binary: local CLI (speak / voice / presets / download / info) + embedded Studio WebUI & HTTP API (voxcpm serve)',
+      cCli: 'Unified binary: local CLI (speak / daemon / voice / presets / download / info) + embedded Studio WebUI & HTTP API (voxcpm serve)',
       copy: 'Copy', copied: 'Copied!',
     },
   };
