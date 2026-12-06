@@ -60,6 +60,10 @@ pub struct DaemonStartArgs {
     #[arg(long, short = 'm', default_value = DEFAULT_MODEL_REPO, env = "VOXCPM_MODEL")]
     pub model: String,
 
+    /// Optional OpenBMB VoxCPM2 LoRA checkpoint directory or `.safetensors` file.
+    #[arg(long, env = "VOXCPM_LORA")]
+    pub lora: Option<PathBuf>,
+
     /// Address to bind the local HTTP server & WebUI to.
     #[arg(
         long,
@@ -533,6 +537,9 @@ async fn start_daemon(voices_dir: Option<PathBuf>, args: DaemonStartArgs) -> Res
         .arg(args.bind.to_string())
         .arg("--queue-capacity")
         .arg(args.queue_capacity.to_string());
+    if let Some(lora) = &args.lora {
+        cmd.arg("--lora").arg(lora);
+    }
     if let Some(dur) = parsed_idle {
         cmd.arg("--idle-timeout").arg(format!("{}s", dur.as_secs()));
     } else {

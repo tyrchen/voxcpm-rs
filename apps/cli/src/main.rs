@@ -155,6 +155,11 @@ struct SpeakArgs {
     #[arg(long, short = 'm', env = "VOXCPM_MODEL")]
     model: Option<String>,
 
+    /// Optional OpenBMB VoxCPM2 LoRA checkpoint directory or `.safetensors` file (forces local
+    /// execution when set).
+    #[arg(long, env = "VOXCPM_LORA")]
+    lora: Option<PathBuf>,
+
     /// Use a saved voice profile from the voice library (`voxcpm voice list`).
     #[arg(long, short = 'v')]
     voice: Option<String>,
@@ -235,6 +240,14 @@ struct SpeakArgs {
     /// Max weighted text length per chunk when auto-chunking is enabled (default 180).
     #[arg(long, default_value_t = 180)]
     chunk_max_units: usize,
+
+    /// Disable automatic Markdown/symbol/whitespace text normalization before synthesis.
+    #[arg(long)]
+    no_normalize: bool,
+
+    /// Disable automatic badcase retry on runaway non-streaming segments.
+    #[arg(long)]
+    no_retry_badcase: bool,
 }
 
 #[derive(Debug, Args)]
@@ -682,8 +695,11 @@ async fn run_speak(
         return speak_via_http(&client, &health, text, &args).await;
     }
 
-    // 2. Auto-discovery when `--local` is not specified.
-    if !force_local && let Some((url, health)) = daemon::discover_local_server().await {
+    // 2. Auto-discovery when `--local` and `--lora` are not specified.
+    if !force_local
+        && args.lora.is_none()
+        && let Some((url, health)) = daemon::discover_local_server().await
+    {
         let model_matches = match &args.model {
             None => true,
             Some(req_model) => expand_model_shorthand(req_model) == health.model,
@@ -753,6 +769,8 @@ async fn speak_via_http(
         auto_chunk: !args.no_chunk,
         chunk_max_units: args.chunk_max_units,
         stream_chunk_patches: args.stream_chunk_patches,
+        normalize_text: !args.no_normalize,
+        retry_badcase: !args.no_retry_badcase,
     };
 
     let sample_rate = health.sample_rate.max(1);
@@ -874,6 +892,8 @@ async fn speak_local(voices_dir: Option<PathBuf>, text: String, args: SpeakArgs)
         .stream_chunk_patches(args.stream_chunk_patches)
         .auto_chunk(!args.no_chunk)
         .chunk_max_units(args.chunk_max_units)
+        .normalize_text(!args.no_normalize)
+        .retry_badcase(!args.no_retry_badcase)
         .build();
     req.instruct = args.instruct;
     req.voice_prompt = inline_prompt;
@@ -888,9 +908,10 @@ async fn speak_local(voices_dir: Option<PathBuf>, text: String, args: SpeakArgs)
         req = req.with_preset(preset_id)?;
     }
 
-    let handle = InferenceEngine::spawn(&model_spec, DEFAULT_QUEUE_CAPACITY)
-        .await
-        .with_context(|| format!("failed to load model '{model_spec}'"))?;
+    let handle =
+        InferenceEngine::spawn_with_lora(&model_spec, args.lora.clone(), DEFAULT_QUEUE_CAPACITY)
+            .await
+            .with_context(|| format!("failed to load model '{model_spec}'"))?;
     let engine = handle.engine();
     let sample_rate = engine.sample_rate();
 

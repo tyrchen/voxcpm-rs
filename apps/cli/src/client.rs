@@ -138,6 +138,12 @@ pub struct TtsRequest {
     pub chunk_max_units: usize,
     /// Audio patches accumulated per streaming chunk.
     pub stream_chunk_patches: usize,
+    /// Whether to normalize Markdown, symbols, and CJK whitespace before synthesis.
+    #[serde(default = "default_true")]
+    pub normalize_text: bool,
+    /// Whether to retry badcase non-streaming segments automatically.
+    #[serde(default = "default_true")]
+    pub retry_badcase: bool,
 }
 
 /// Request body for `POST /v1/voices`.
@@ -653,6 +659,8 @@ mod tests {
             auto_chunk: true,
             chunk_max_units: 180,
             stream_chunk_patches: 2,
+            normalize_text: true,
+            retry_badcase: true,
         };
         let wav = client.synthesize_wav(&req).await.expect("wav ok");
         assert_eq!(wav.wav_bytes, b"RIFFfakewav");

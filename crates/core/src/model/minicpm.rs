@@ -12,7 +12,7 @@ use mlx_rs::{
 use crate::{
     config::{LmConfig, QuantizationConfig},
     error::{Result, VoxCpmError},
-    model::linear::{MaybeQuantizedEmbedding, MaybeQuantizedLinear, take_tensor},
+    model::linear::{LoraAdapter, MaybeQuantizedEmbedding, MaybeQuantizedLinear, take_tensor},
 };
 
 /// Fast Metal RMSNorm layer (`mlx_rs::fast::rms_norm`).
@@ -407,6 +407,29 @@ impl Attention {
                 .reshape(&[b, l, self.num_heads * self.head_dim])?;
         self.o_proj.forward(&out)
     }
+
+    fn apply_lora(&mut self, prefix: &str, adapters: &mut HashMap<String, LoraAdapter>) -> usize {
+        let mut applied = 0usize;
+        for (name, proj) in [
+            ("q_proj", &mut self.q_proj),
+            ("k_proj", &mut self.k_proj),
+            ("v_proj", &mut self.v_proj),
+            ("o_proj", &mut self.o_proj),
+        ] {
+            if let Some(adapter) = adapters.remove(&format!("{prefix}.{name}")) {
+                proj.set_lora(Some(adapter));
+                applied += 1;
+            }
+        }
+        applied
+    }
+
+    fn clear_lora(&mut self) {
+        self.q_proj.set_lora(None);
+        self.k_proj.set_lora(None);
+        self.v_proj.set_lora(None);
+        self.o_proj.set_lora(None);
+    }
 }
 
 /// SwiGLU feed-forward block.
@@ -466,6 +489,27 @@ impl Mlp {
         let gate = nn::silu(self.gate_proj.forward(x)?)?;
         let up = self.up_proj.forward(x)?;
         self.down_proj.forward(&gate.multiply(&up)?)
+    }
+
+    fn apply_lora(&mut self, prefix: &str, adapters: &mut HashMap<String, LoraAdapter>) -> usize {
+        let mut applied = 0usize;
+        for (name, proj) in [
+            ("gate_proj", &mut self.gate_proj),
+            ("up_proj", &mut self.up_proj),
+            ("down_proj", &mut self.down_proj),
+        ] {
+            if let Some(adapter) = adapters.remove(&format!("{prefix}.{name}")) {
+                proj.set_lora(Some(adapter));
+                applied += 1;
+            }
+        }
+        applied
+    }
+
+    fn clear_lora(&mut self) {
+        self.gate_proj.set_lora(None);
+        self.up_proj.set_lora(None);
+        self.down_proj.set_lora(None);
     }
 }
 
@@ -534,6 +578,17 @@ impl MiniCpmDecoderLayer {
             None => x.add(&mlp_out)?,
         };
         Ok(out)
+    }
+
+    fn apply_lora(&mut self, prefix: &str, adapters: &mut HashMap<String, LoraAdapter>) -> usize {
+        self.self_attn
+            .apply_lora(&format!("{prefix}.self_attn"), adapters)
+            + self.mlp.apply_lora(&format!("{prefix}.mlp"), adapters)
+    }
+
+    fn clear_lora(&mut self) {
+        self.self_attn.clear_lora();
+        self.mlp.clear_lora();
     }
 }
 
@@ -640,5 +695,25 @@ impl MiniCpmModel {
         }
 
         self.norm.forward(&h)
+    }
+
+    /// Attach matching [`LoraAdapter`] entries keyed under `<prefix>.layers.<idx>.<subpath>`.
+    pub fn apply_lora(
+        &mut self,
+        prefix: &str,
+        adapters: &mut HashMap<String, LoraAdapter>,
+    ) -> usize {
+        let mut applied = 0usize;
+        for (idx, layer) in self.layers.iter_mut().enumerate() {
+            applied += layer.apply_lora(&format!("{prefix}.layers.{idx}"), adapters);
+        }
+        applied
+    }
+
+    /// Remove all attached LoRA adapters from every layer in this stack.
+    pub fn clear_lora(&mut self) {
+        for layer in &mut self.layers {
+            layer.clear_lora();
+        }
     }
 }

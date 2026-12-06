@@ -28,13 +28,14 @@ pub struct LoraAdapter {
 }
 
 impl LoraAdapter {
-    /// Compute the low-rank residual update for `x`.
+    /// Compute the low-rank residual update for `x`, aligning dtypes cleanly.
     pub fn forward(&self, x: &Array) -> Result<Array> {
-        let a_t = self.lora_a.t();
-        let b_t = self.lora_b.t();
+        let dtype = x.dtype();
+        let a_t = self.lora_a.t().as_dtype(dtype)?;
+        let b_t = self.lora_b.t().as_dtype(dtype)?;
         let h = ops::matmul(x, &a_t)?;
         let out = ops::matmul(&h, &b_t)?;
-        let scale = Array::from_f32(self.scale).as_dtype(out.dtype())?;
+        let scale = Array::from_f32(self.scale).as_dtype(dtype)?;
         Ok(out.multiply(&scale)?)
     }
 }

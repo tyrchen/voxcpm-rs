@@ -177,6 +177,59 @@ pub fn resample_mono(samples: &[f32], from_sr: u32, to_sr: u32) -> Result<Vec<f3
     Ok(out_buf.take_data())
 }
 
+/// Clean reference/prompt audio before `AudioVAE` encoding:
+/// 1. Remove DC offset so silent frames sit centered at `0.0`.
+/// 2. Apply a transparent 2nd-order Butterworth 75 Hz high-pass biquad filter to strip AC mains hum
+///    (50/60 Hz), desk rumble, and mic-handling thumps that VoxCPM2 would otherwise clone into
+///    low-frequency mud or high-frequency vocoder artifacts.
+/// 3. Apply a subtle 3 ms cosine fade at the boundaries to prevent onset/offset step clicks.
+#[must_use]
+pub fn clean_reference_audio(samples: &[f32], sample_rate: u32) -> Vec<f32> {
+    if samples.is_empty() || sample_rate == 0 {
+        return samples.to_vec();
+    }
+
+    // 1. DC offset removal.
+    let mean = samples.iter().map(|&s| f64::from(s)).sum::<f64>() / (samples.len() as f64);
+    let mut out: Vec<f32> = samples
+        .iter()
+        .map(|&s| (f64::from(s) - mean) as f32)
+        .collect();
+
+    // 2. 2nd-order Butterworth high-pass filter at 75 Hz (Q = 1 / sqrt(2)).
+    let fc = 75.0_f64;
+    let fs = f64::from(sample_rate);
+    if fs > fc * 4.0 {
+        let w0 = 2.0 * std::f64::consts::PI * fc / fs;
+        let cos_w0 = w0.cos();
+        let sin_w0 = w0.sin();
+        let alpha = sin_w0 / std::f64::consts::SQRT_2;
+
+        let a0 = 1.0 + alpha;
+        let b0 = ((1.0 + cos_w0) * 0.5) / a0;
+        let b1 = -(1.0 + cos_w0) / a0;
+        let b2 = ((1.0 + cos_w0) * 0.5) / a0;
+        let a1 = (-2.0 * cos_w0) / a0;
+        let a2 = (1.0 - alpha) / a0;
+
+        // Direct Form II Transposed for numerical stability.
+        let mut z1 = 0.0_f64;
+        let mut z2 = 0.0_f64;
+        for sample in &mut out {
+            let x = f64::from(*sample);
+            let y = b0 * x + z1;
+            z1 = b1 * x - a1 * y + z2;
+            z2 = b2 * x - a2 * y;
+            *sample = (y as f32).clamp(-1.0, 1.0);
+        }
+    }
+
+    // 3. Subtle 3 ms boundary ramp to prevent step discontinuities.
+    let fade = ((sample_rate as usize) * 3) / 1000;
+    apply_edge_fade(&mut out, fade, fade);
+    out
+}
+
 /// Trim excessive leading and trailing silence using RMS energy VAD.
 ///
 /// Retaining <= 200 ms of trailing silence on reference/prompt clips prevents VoxCPM2's
@@ -230,7 +283,15 @@ pub fn trim_silence_vad(
     let new_start = voice_start.saturating_sub(pad_samples);
     let new_end = (voice_end + pad_samples).min(audio.len());
 
-    audio[new_start..new_end].to_vec()
+    let mut trimmed = audio[new_start..new_end].to_vec();
+    // Smooth trimmed boundaries (4 ms) so slicing never introduces a step click.
+    let fade = ((sample_rate as usize) * 4) / 1000;
+    let fi = if new_start > 0 { fade } else { 0 };
+    let fo = if new_end < audio.len() { fade } else { 0 };
+    if fi > 0 || fo > 0 {
+        apply_edge_fade(&mut trimmed, fi, fo);
+    }
+    trimmed
 }
 
 /// Streaming speed & pitch processor powered by Apple macOS `AudioToolbox.framework`
@@ -403,6 +464,33 @@ mod tests {
         let input: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.02).sin()).collect();
         let output = resample_mono(&input, 48_000, 16_000).expect("resample ok");
         assert!((1500..=1700).contains(&output.len()));
+    }
+
+    #[test]
+    fn test_should_remove_dc_and_low_freq_rumble_in_clean_reference_audio() {
+        let sr = 16_000u32;
+        let n = sr as usize;
+        // Mix a 0.25 DC offset + 25 Hz rumble + 440 Hz vocal-band sine.
+        let input: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = (i as f32) / (sr as f32);
+                0.25 + 0.3 * (2.0 * std::f32::consts::PI * 25.0 * t).sin()
+                    + 0.3 * (2.0 * std::f32::consts::PI * 440.0 * t).sin()
+            })
+            .collect();
+        let cleaned = clean_reference_audio(&input, sr);
+        assert_eq!(cleaned.len(), input.len());
+
+        // Steady-state tail should have near-zero DC mean and strongly attenuated 25 Hz rumble
+        // while preserving the 440 Hz tone (~0.212 RMS).
+        let tail = &cleaned[n / 2..n - 200];
+        let mean = tail.iter().sum::<f32>() / (tail.len() as f32);
+        let rms = (tail.iter().map(|&s| s * s).sum::<f32>() / (tail.len() as f32)).sqrt();
+        assert!(mean.abs() < 0.01, "expected DC removed, got mean={mean}");
+        assert!(
+            (rms - 0.212).abs() < 0.03,
+            "expected 440 Hz tone preserved (~0.212 RMS) and 25 Hz attenuated, got rms={rms}"
+        );
     }
 
     #[test]

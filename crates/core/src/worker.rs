@@ -6,6 +6,7 @@
 //! exclusively via bounded `tokio::sync::mpsc` and `oneshot` channels.
 
 use std::{
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -56,6 +57,7 @@ pub struct InferenceEngine {
     tx: mpsc::Sender<WorkerCommand>,
     sample_rate: u32,
     model_id: String,
+    lora_path: Option<PathBuf>,
     shutdown: Arc<AtomicBool>,
     loaded: Arc<AtomicBool>,
 }
@@ -103,6 +105,16 @@ impl InferenceEngine {
         model_spec: impl Into<String>,
         queue_capacity: usize,
     ) -> Result<EngineHandle> {
+        Self::spawn_with_lora(model_spec, None, queue_capacity).await
+    }
+
+    /// Spawn a dedicated OS thread that loads `model_spec` with an optional LoRA checkpoint
+    /// (automatically re-applied after idle model reload) and services synthesis requests.
+    pub async fn spawn_with_lora(
+        model_spec: impl Into<String>,
+        lora_path: Option<PathBuf>,
+        queue_capacity: usize,
+    ) -> Result<EngineHandle> {
         let model_id = model_spec.into();
         let queue_capacity = queue_capacity.max(1);
         let (tx, mut rx) = mpsc::channel::<WorkerCommand>(queue_capacity);
@@ -112,11 +124,15 @@ impl InferenceEngine {
         let loaded = Arc::new(AtomicBool::new(false));
         let worker_loaded = Arc::clone(&loaded);
         let worker_model_id = model_id.clone();
+        let worker_lora_path = lora_path.clone();
 
         let join_handle = thread::Builder::new()
             .name("voxcpm-mlx-worker".into())
             .spawn(move || {
-                let mut model = match VoxCpm2Model::from_pretrained(&worker_model_id) {
+                let mut model = match load_model_with_optional_lora(
+                    &worker_model_id,
+                    worker_lora_path.as_deref(),
+                ) {
                     Ok(m) => {
                         let sr = m.sample_rate();
                         worker_loaded.store(true, Ordering::Release);
@@ -151,25 +167,31 @@ impl InferenceEngine {
                             let _ = reply.send(was_loaded);
                         }
                         WorkerCommand::Synthesize { request, reply } => {
-                            let res =
-                                ensure_model_loaded(&mut model, &worker_model_id, &worker_loaded)
-                                    .and_then(|m| m.synthesize(&request));
+                            let res = ensure_model_loaded(
+                                &mut model,
+                                &worker_model_id,
+                                worker_lora_path.as_deref(),
+                                &worker_loaded,
+                            )
+                            .and_then(|m| m.synthesize(&request));
                             let _ = mlx_rs::memory::clear_cache();
                             let _ = reply.send(res);
                         }
                         WorkerCommand::SynthesizeStream { request, stream_tx } => {
-                            let res =
-                                ensure_model_loaded(&mut model, &worker_model_id, &worker_loaded)
-                                    .and_then(|m| {
-                                        m.synthesize_streaming(&request, |chunk| {
-                                            if worker_shutdown.load(Ordering::Relaxed) {
-                                                return false;
-                                            }
-                                            stream_tx
-                                                .blocking_send(StreamEvent::Chunk(chunk))
-                                                .is_ok()
-                                        })
-                                    });
+                            let res = ensure_model_loaded(
+                                &mut model,
+                                &worker_model_id,
+                                worker_lora_path.as_deref(),
+                                &worker_loaded,
+                            )
+                            .and_then(|m| {
+                                m.synthesize_streaming(&request, |chunk| {
+                                    if worker_shutdown.load(Ordering::Relaxed) {
+                                        return false;
+                                    }
+                                    stream_tx.blocking_send(StreamEvent::Chunk(chunk)).is_ok()
+                                })
+                            });
                             let _ = mlx_rs::memory::clear_cache();
                             match res {
                                 Ok(stats) => {
@@ -202,6 +224,7 @@ impl InferenceEngine {
             tx,
             sample_rate,
             model_id,
+            lora_path,
             shutdown,
             loaded,
         };
@@ -222,6 +245,12 @@ impl InferenceEngine {
     #[must_use]
     pub fn model_id(&self) -> &str {
         &self.model_id
+    }
+
+    /// Optional LoRA checkpoint path attached to this worker.
+    #[must_use]
+    pub fn lora_path(&self) -> Option<&std::path::Path> {
+        self.lora_path.as_deref()
     }
 
     /// Whether model weights are currently resident in MLX memory (`false` after [`Self::unload`]).
@@ -287,14 +316,26 @@ impl InferenceEngine {
     }
 }
 
+fn load_model_with_optional_lora(
+    model_id: &str,
+    lora_path: Option<&std::path::Path>,
+) -> Result<VoxCpm2Model> {
+    let mut model = VoxCpm2Model::from_pretrained(model_id)?;
+    if let Some(lora) = lora_path {
+        model.load_lora(lora)?;
+    }
+    Ok(model)
+}
+
 fn ensure_model_loaded<'a>(
     slot: &'a mut Option<VoxCpm2Model>,
     model_id: &str,
+    lora_path: Option<&std::path::Path>,
     loaded: &AtomicBool,
 ) -> Result<&'a VoxCpm2Model> {
     if slot.is_none() {
         info!(model = %model_id, "reloading MLX model on demand");
-        let model = VoxCpm2Model::from_pretrained(model_id)?;
+        let model = load_model_with_optional_lora(model_id, lora_path)?;
         *slot = Some(model);
         loaded.store(true, Ordering::Release);
     }

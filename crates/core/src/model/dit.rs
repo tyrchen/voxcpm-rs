@@ -11,7 +11,10 @@ use mlx_rs::{
 use crate::{
     config::{CfmConfig, LmConfig},
     error::{Result, VoxCpmError},
-    model::{linear::MaybeQuantizedLinear, minicpm::MiniCpmModel},
+    model::{
+        linear::{LoraAdapter, MaybeQuantizedLinear},
+        minicpm::MiniCpmModel,
+    },
 };
 
 /// Sinusoidal timestep embedding with precomputed inverse frequencies.
@@ -198,6 +201,21 @@ impl VoxCpmLocDiTV2 {
         let out = self.out_proj.forward(&hidden)?;
         Ok(out.transpose_axes(&[0, 2, 1])?)
     }
+
+    /// Attach matching LoRA adapters keyed under `<prefix>.decoder.layers.*`.
+    pub fn apply_lora(
+        &mut self,
+        prefix: &str,
+        adapters: &mut HashMap<String, LoraAdapter>,
+    ) -> usize {
+        self.decoder
+            .apply_lora(&format!("{prefix}.decoder"), adapters)
+    }
+
+    /// Remove all attached LoRA adapters from the DiT transformer stack.
+    pub fn clear_lora(&mut self) {
+        self.decoder.clear_lora();
+    }
 }
 
 /// Sampling hyperparameters for a single [`UnifiedCfm::sample`] call.
@@ -245,6 +263,21 @@ impl UnifiedCfm {
     #[must_use]
     pub fn default_cfg_rate(&self) -> f32 {
         self.cfm_params.inference_cfg_rate
+    }
+
+    /// Attach matching LoRA adapters to the underlying `LocDiT` estimator.
+    pub fn apply_lora(
+        &mut self,
+        prefix: &str,
+        adapters: &mut HashMap<String, LoraAdapter>,
+    ) -> usize {
+        self.estimator
+            .apply_lora(&format!("{prefix}.estimator"), adapters)
+    }
+
+    /// Remove all attached LoRA adapters from the underlying `LocDiT` estimator.
+    pub fn clear_lora(&mut self) {
+        self.estimator.clear_lora();
     }
 
     /// Sample one continuous latent patch `(B, C, patch_size)` using Sway-scheduled Euler ODE.

@@ -1,9 +1,10 @@
 //! Complete VoxCPM2 MLX inference model: loading, batch synthesis, and low-latency streaming.
 
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -12,13 +13,15 @@ use mlx_rs::{
     ops::{self, indexing::TryIndexOp},
     random, transforms,
 };
-use tracing::{debug, info};
+use serde::Deserialize;
+use tracing::{debug, info, warn};
 use typed_builder::TypedBuilder;
 
 use crate::{
     audio::{
         MAX_PITCH_SEMITONES, MAX_SPEED, MIN_PITCH_SEMITONES, MIN_SPEED, StreamingTimePitch,
-        apply_edge_fade, read_wav_mono, read_wav_mono_bytes, resample_mono, trim_silence_vad,
+        apply_edge_fade, clean_reference_audio, read_wav_mono, read_wav_mono_bytes, resample_mono,
+        trim_silence_vad,
     },
     config::VoxCpmConfig,
     error::{Result, VoxCpmError},
@@ -28,11 +31,11 @@ use crate::{
         dit::{CfmSampleOptions, UnifiedCfm, VoxCpmLocDiTV2},
         encoder::VoxCpmLocEnc,
         fsq::ScalarQuantizationLayer,
-        linear::MaybeQuantizedLinear,
+        linear::{LoraAdapter, MaybeQuantizedLinear},
         minicpm::MiniCpmModel,
     },
     presets::find_preset,
-    text::chunk_text,
+    text::{chunk_text, normalize_text},
     tokenizer::VoxCpmTokenizer,
     voices::{VoiceName, VoiceStore},
 };
@@ -186,6 +189,25 @@ pub struct SynthesisRequest {
     /// chars).
     #[builder(default = 180)]
     pub chunk_max_units: usize,
+
+    /// Normalize Markdown, symbols, and stray CJK whitespace before synthesis (default `true`).
+    #[builder(default = true)]
+    pub normalize_text: bool,
+
+    /// Automatically retry non-streaming segments when generated audio-to-text ratio exceeds
+    /// `retry_badcase_ratio_threshold` (guards against stop-head stalls / babbling, default
+    /// `true`).
+    #[builder(default = true)]
+    pub retry_badcase: bool,
+
+    /// Maximum retry attempts per segment when `retry_badcase` is enabled (default `3`).
+    #[builder(default = 3)]
+    pub retry_badcase_max_times: usize,
+
+    /// Maximum audio patches per text token before classifying a segment as a badcase (default
+    /// `6.0`, matching OpenBMB VoxCPM2).
+    #[builder(default = 6.0)]
+    pub retry_badcase_ratio_threshold: f32,
 
     /// Optional deterministic RNG seed for reproducible output.
     #[builder(default, setter(strip_option))]
@@ -502,6 +524,77 @@ impl VoxCpm2Model {
         self.audio_vae.out_sample_rate
     }
 
+    /// Load and attach OpenBMB VoxCPM2 LoRA adapter weights from a checkpoint directory
+    /// (containing `lora_weights.safetensors` and optional `lora_config.json`) or a direct
+    /// `.safetensors` file.
+    ///
+    /// Supports LoRA adapters targeting `base_lm`, `residual_lm`, `feat_decoder` (`LocDiT`),
+    /// and projection layers (`enc_to_lm_proj`, `lm_to_dit_proj`, `res_to_dit_proj`,
+    /// `fusion_concat_proj`). Returns the number of linear layers updated.
+    #[allow(clippy::disallowed_methods)]
+    pub fn load_lora(&mut self, lora_path: impl AsRef<Path>) -> Result<usize> {
+        let (weights_path, config_path) = resolve_lora_paths(lora_path.as_ref())?;
+        let alpha_override = load_lora_alpha(config_path.as_deref())?;
+
+        let tensors = Array::load_safetensors(&weights_path)?;
+        let mut adapters = build_lora_adapters(tensors, alpha_override)?;
+        let total_pairs = adapters.len();
+
+        self.unload_lora();
+
+        let mut applied = 0usize;
+        applied += self.base_lm.apply_lora("base_lm", &mut adapters);
+        applied += self.residual_lm.apply_lora("residual_lm", &mut adapters);
+        applied += self.feat_decoder.apply_lora("feat_decoder", &mut adapters);
+
+        for (name, proj) in [
+            ("enc_to_lm_proj", &mut self.enc_to_lm_proj),
+            ("lm_to_dit_proj", &mut self.lm_to_dit_proj),
+            ("res_to_dit_proj", &mut self.res_to_dit_proj),
+            ("fusion_concat_proj", &mut self.fusion_concat_proj),
+        ] {
+            if let Some(adapter) = adapters.remove(name) {
+                proj.set_lora(Some(adapter));
+                applied += 1;
+            }
+        }
+
+        if applied == 0 {
+            return Err(VoxCpmError::Weight {
+                key: weights_path.display().to_string(),
+                message: format!(
+                    "no matching VoxCPM2 LoRA target layers found in checkpoint ({total_pairs} \
+                     LoRA pairs parsed)"
+                ),
+            });
+        }
+        if !adapters.is_empty() {
+            warn!(
+                skipped = adapters.len(),
+                "some LoRA adapter keys did not match VoxCPM2 target modules"
+            );
+        }
+
+        info!(
+            path = %weights_path.display(),
+            applied_layers = applied,
+            skipped_layers = adapters.len(),
+            "loaded VoxCPM2 LoRA adapter"
+        );
+        Ok(applied)
+    }
+
+    /// Detach all active LoRA adapters, restoring the base VoxCPM2 weights cleanly.
+    pub fn unload_lora(&mut self) {
+        self.base_lm.clear_lora();
+        self.residual_lm.clear_lora();
+        self.feat_decoder.clear_lora();
+        self.enc_to_lm_proj.set_lora(None);
+        self.lm_to_dit_proj.set_lora(None);
+        self.res_to_dit_proj.set_lora(None);
+        self.fusion_concat_proj.set_lora(None);
+    }
+
     /// Synthesize a complete utterance into a contiguous 48 kHz mono `f32` PCM vector.
     pub fn synthesize(&self, req: &SynthesisRequest) -> Result<(Vec<f32>, GenerationStats)> {
         req.validate()?;
@@ -543,9 +636,15 @@ impl VoxCpm2Model {
             random::seed(seed)?;
         }
 
+        // When `instruct` is requested alongside a continuation voice prompt, automatically switch
+        // to VoxCPM2's Reference-Only Controllable Cloning mode so speaker timbre is preserved
+        // while style control (`(instruct)text`) works cleanly without colliding with continuation.
+        let effective_prompt =
+            resolve_effective_voice_prompt(req.voice_prompt.as_ref(), req.instruct.as_deref());
+
         // Pre-encode voice prompt latents once (or reuse from the bounded LRU cache across
         // requests).
-        let (encoded_prompt, prompt_cache_hit) = match &req.voice_prompt {
+        let (encoded_prompt, prompt_cache_hit) = match effective_prompt.as_deref() {
             Some(vp) => {
                 let (encoded, hit) = self.encode_voice_prompt(vp)?;
                 (Some(encoded), hit)
@@ -553,11 +652,26 @@ impl VoxCpm2Model {
             None => (None, false),
         };
 
-        let text_chunks = if req.auto_chunk {
-            chunk_text(&req.text, req.chunk_max_units)
+        let prepared_text = if req.normalize_text {
+            let norm = normalize_text(&req.text);
+            if norm.trim().is_empty() {
+                req.text.trim().to_string()
+            } else {
+                norm
+            }
         } else {
-            vec![req.text.trim().to_string()]
+            req.text.trim().to_string()
         };
+
+        let text_chunks = if req.auto_chunk {
+            chunk_text(&prepared_text, req.chunk_max_units)
+        } else {
+            vec![prepared_text]
+        };
+
+        let has_continuation = encoded_prompt
+            .as_ref()
+            .is_some_and(|p| p.prompt_feat.is_some() && p.prompt_text.is_some());
 
         let mut total_text_tokens = 0usize;
         let mut total_patches = 0usize;
@@ -567,16 +681,22 @@ impl VoxCpm2Model {
         let mut cancelled = false;
 
         let num_text_chunks = text_chunks.len();
-        let edge_fade_samples = ((self.sample_rate() as usize) * 3) / 1000; // 3 ms cosine ramp
+        let edge_fade_samples = ((self.sample_rate() as usize) * 8) / 1000; // 8 ms cosine ramp
 
         for (seg_idx, seg_text) in text_chunks.iter().enumerate() {
             if cancelled {
                 break;
             }
             let is_last_segment = seg_idx + 1 == num_text_chunks;
-            let formatted_text = match &req.instruct {
-                Some(inst) if !inst.trim().is_empty() => format!("({}){seg_text}", inst.trim()),
-                _ => seg_text.clone(),
+            let formatted_text = if has_continuation {
+                seg_text.clone()
+            } else {
+                match &req.instruct {
+                    Some(inst) if !inst.trim().is_empty() => {
+                        format!("({}){seg_text}", inst.trim())
+                    }
+                    _ => seg_text.clone(),
+                }
             };
 
             let tp = StreamingTimePitch::new(
@@ -589,11 +709,12 @@ impl VoxCpm2Model {
             let mut seg_first_chunk = true;
             let mut dsp_err: Option<VoxCpmError> = None;
 
-            let seg_stats = self.generate_segment(
+            let seg_stats = self.generate_segment_with_retries(
                 &formatted_text,
                 encoded_prompt.as_ref(),
                 req,
                 stream_vae,
+                seg_idx,
                 |raw_samples, seg_done| {
                     let mut samples = match &mut time_pitch {
                         Some(tp) => {
@@ -659,9 +780,9 @@ impl VoxCpm2Model {
             total_text_tokens += seg_stats.0;
             total_patches += seg_stats.1;
 
-            // Insert a short 120 ms breath pause between multi-sentence chunks.
+            // Insert a subtle 80 ms natural pause between multi-sentence chunks.
             if !is_last_segment && !cancelled {
-                let pause_len = (self.sample_rate() as usize * 120) / 1000;
+                let pause_len = (self.sample_rate() as usize * 80) / 1000;
                 total_samples += pause_len;
                 let chunk = AudioChunk {
                     chunk_index: emitted_chunks,
@@ -763,8 +884,11 @@ impl VoxCpm2Model {
             samples.to_vec()
         };
 
+        // Strip DC offset & sub-75 Hz room rumble/AC hum before resampling/encoding.
+        mono = clean_reference_audio(&mono, encode_sr);
+
         if trim_vad {
-            mono = trim_silence_vad(&mono, encode_sr, 200.0, 35.0);
+            mono = trim_silence_vad(&mono, encode_sr, 200.0, 40.0);
         }
         if mono.is_empty() {
             return Err(VoxCpmError::Audio(
@@ -811,11 +935,78 @@ impl VoxCpm2Model {
         Ok(patched)
     }
 
+    fn generate_segment_with_retries<F>(
+        &self,
+        text: &str,
+        prompt: Option<&EncodedVoicePrompt>,
+        req: &SynthesisRequest,
+        stream_vae: bool,
+        seg_idx: usize,
+        mut emit: F,
+    ) -> Result<(usize, usize)>
+    where
+        F: FnMut(Vec<f32>, bool) -> bool,
+    {
+        let target_token_len = self.tokenizer.encode(text)?.len().max(1);
+        let ratio_limit = (req.retry_badcase_ratio_threshold.max(2.0) * (target_token_len as f32))
+            .ceil() as usize;
+        let max_len_capped = if req.retry_badcase {
+            (ratio_limit + 10).min(req.max_tokens)
+        } else {
+            req.max_tokens
+        };
+
+        if stream_vae || !req.retry_badcase {
+            return self.generate_segment(text, prompt, req, max_len_capped, stream_vae, emit);
+        }
+
+        let max_attempts = req.retry_badcase_max_times.max(1);
+        let mut last_result: Option<(Vec<f32>, usize, usize)> = None;
+        for attempt in 0..max_attempts {
+            if attempt > 0
+                && let Some(base_seed) = req.seed
+            {
+                let retry_seed = base_seed
+                    .wrapping_add((seg_idx as u64) * 100)
+                    .wrapping_add(attempt as u64);
+                random::seed(retry_seed)?;
+            }
+            let mut buffered = Vec::new();
+            let (tokens, patches) =
+                self.generate_segment(text, prompt, req, max_len_capped, false, |samples, _| {
+                    buffered.extend_from_slice(&samples);
+                    true
+                })?;
+            let is_badcase = patches >= ratio_limit && attempt + 1 < max_attempts;
+            if is_badcase {
+                warn!(
+                    attempt = attempt + 1,
+                    patches,
+                    target_token_len,
+                    ratio = patches as f32 / target_token_len as f32,
+                    "badcase detected (audio/text ratio exceeded threshold); retrying segment"
+                );
+                last_result = Some((buffered, tokens, patches));
+                continue;
+            }
+            emit(buffered, true);
+            return Ok((tokens, patches));
+        }
+
+        if let Some((buffered, tokens, patches)) = last_result {
+            emit(buffered, true);
+            return Ok((tokens, patches));
+        }
+        emit(Vec::new(), true);
+        Ok((0, 0))
+    }
+
     fn generate_segment<F>(
         &self,
         text: &str,
         prompt: Option<&EncodedVoicePrompt>,
         req: &SynthesisRequest,
+        max_tokens: usize,
         stream_vae: bool,
         mut emit: F,
     ) -> Result<(usize, usize)>
@@ -914,21 +1105,33 @@ impl VoxCpm2Model {
         let initial_context_len = context_prefix.len();
         let decode_patch_len = self.config.patch_size * self.audio_vae.decode_chunk_size;
 
-        // Track generated patches (and streaming sliding window state).
+        // Track generated patches (and stateful streaming AudioVAE decoder).
         let mut all_generated: Vec<Array> = if stream_vae {
             Vec::new()
         } else {
             context_prefix.clone()
         };
-        let mut stream_history: Vec<Array> = context_prefix;
+        let mut streaming_vae = if stream_vae {
+            let mut dec = self.audio_vae.streaming_decoder();
+            // Prime causal conv states with continuation prompt prefix patches (discarding
+            // their warmup waveform) so the very first generated patch transitions seamlessly.
+            if !context_prefix.is_empty() {
+                let ctx_refs: Vec<&Array> = context_prefix.iter().collect();
+                let stacked_ctx = ops::concatenate(&ctx_refs, 1)?;
+                let flat_ctx = stacked_ctx.reshape(&[1, -1, latent_dim])?;
+                let _ = dec.decode_chunk(&flat_ctx)?;
+            }
+            Some(dec)
+        } else {
+            None
+        };
         let mut stream_pending: Vec<Array> = Vec::new();
         let stream_chunk_size = req.stream_chunk_patches.max(1);
-        let stream_ctx_window = req.streaming_prefix_len.max(1);
 
         let mut generated_patches = 0usize;
         let mut stopped = false;
 
-        for step in 0..req.max_tokens {
+        for step in 0..max_tokens {
             // V2: concatenate projected TSLM and RALM states -> (1, 2 * H_dit)
             let dit_h1 = self.lm_to_dit_proj.forward(&lm_hidden)?;
             let dit_h2 = self.res_to_dit_proj.forward(&residual_hidden)?;
@@ -1001,20 +1204,20 @@ impl VoxCpm2Model {
             }
 
             let hit_stop = step > req.min_tokens && is_stop;
-            let hit_max = step + 1 == req.max_tokens;
+            let hit_max = step + 1 == max_tokens;
 
-            if stream_vae && (stream_pending.len() >= stream_chunk_size || hit_stop || hit_max) {
-                let pcm = self.decode_streaming_window(
-                    &stream_history,
-                    &stream_pending,
-                    decode_patch_len,
-                )?;
-                // Update bounded causal history window
-                stream_history.append(&mut stream_pending);
-                if stream_history.len() > stream_ctx_window {
-                    let drop_n = stream_history.len() - stream_ctx_window;
-                    stream_history.drain(0..drop_n);
-                }
+            if let Some(vae_dec) = streaming_vae.as_mut()
+                && (stream_pending.len() >= stream_chunk_size || hit_stop || hit_max)
+            {
+                let refs: Vec<&Array> = stream_pending.iter().collect();
+                let stacked = ops::concatenate(&refs, 1)?;
+                let flat = stacked.reshape(&[1, -1, latent_dim])?;
+                let audio = vae_dec.decode_chunk(&flat)?;
+                let audio_f32 = audio.reshape(&[-1])?.as_dtype(Dtype::Float32)?;
+                audio_f32.eval()?;
+                let pcm = audio_f32.as_slice::<f32>().to_vec();
+                stream_pending.clear();
+
                 let seg_done = hit_stop || hit_max;
                 if !emit(pcm, seg_done) {
                     stopped = true;
@@ -1053,40 +1256,21 @@ impl VoxCpm2Model {
                 }
                 emit(pcm, true);
             }
-        } else if !stopped && !stream_pending.is_empty() {
-            let pcm =
-                self.decode_streaming_window(&stream_history, &stream_pending, decode_patch_len)?;
+        } else if !stopped
+            && !stream_pending.is_empty()
+            && let Some(vae_dec) = streaming_vae.as_mut()
+        {
+            let refs: Vec<&Array> = stream_pending.iter().collect();
+            let stacked = ops::concatenate(&refs, 1)?;
+            let flat = stacked.reshape(&[1, -1, latent_dim])?;
+            let audio = vae_dec.decode_chunk(&flat)?;
+            let audio_f32 = audio.reshape(&[-1])?.as_dtype(Dtype::Float32)?;
+            audio_f32.eval()?;
+            let pcm = audio_f32.as_slice::<f32>().to_vec();
             emit(pcm, true);
         }
 
         Ok((token_count, generated_patches))
-    }
-
-    fn decode_streaming_window(
-        &self,
-        history: &[Array],
-        pending: &[Array],
-        decode_patch_len: usize,
-    ) -> Result<Vec<f32>> {
-        if pending.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut refs: Vec<&Array> = Vec::with_capacity(history.len() + pending.len());
-        refs.extend(history.iter());
-        refs.extend(pending.iter());
-
-        let stacked = ops::concatenate(&refs, 1)?;
-        let flat = stacked.reshape(&[1, -1, self.config.feat_dim as i32])?;
-        let audio = self.audio_vae.decode(&flat)?;
-        let audio_f32 = audio.reshape(&[-1])?.as_dtype(Dtype::Float32)?;
-        audio_f32.eval()?;
-
-        let all_pcm = audio_f32.as_slice::<f32>();
-        let skip = history.len() * decode_patch_len;
-        if skip >= all_pcm.len() {
-            return Ok(Vec::new());
-        }
-        Ok(all_pcm[skip..].to_vec())
     }
 
     fn build_prefill_inputs(
@@ -1292,9 +1476,238 @@ impl PromptCache {
     }
 }
 
+/// Minimal LoRA config schema compatible with OpenBMB `lora_config.json`.
+#[derive(Debug, Deserialize)]
+struct LoraConfigFile {
+    #[serde(default)]
+    lora_config: Option<LoraHyperparams>,
+    #[serde(default)]
+    alpha: Option<f32>,
+    #[serde(default)]
+    lora_alpha: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LoraHyperparams {
+    #[serde(default)]
+    alpha: Option<f32>,
+    #[serde(default)]
+    lora_alpha: Option<f32>,
+}
+
+#[allow(clippy::disallowed_methods)]
+fn resolve_lora_paths(path: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
+    if path.is_dir() {
+        let weights = path.join("lora_weights.safetensors");
+        if !weights.is_file() {
+            return Err(VoxCpmError::Config(format!(
+                "missing lora_weights.safetensors in LoRA directory {}",
+                path.display()
+            )));
+        }
+        let cfg = path.join("lora_config.json");
+        let cfg_opt = cfg.is_file().then_some(cfg);
+        return Ok((weights, cfg_opt));
+    }
+    if path.is_file() {
+        let cfg_opt = path
+            .parent()
+            .map(|p| p.join("lora_config.json"))
+            .filter(|p| p.is_file());
+        return Ok((path.to_path_buf(), cfg_opt));
+    }
+    Err(VoxCpmError::InvalidInput(format!(
+        "LoRA checkpoint path '{}' does not exist",
+        path.display()
+    )))
+}
+
+#[allow(clippy::disallowed_methods)]
+fn load_lora_alpha(config_path: Option<&Path>) -> Result<Option<f32>> {
+    let Some(path) = config_path else {
+        return Ok(None);
+    };
+    let raw = std::fs::read_to_string(path).map_err(|e| VoxCpmError::io_path(path, e))?;
+    let parsed: LoraConfigFile = serde_json::from_str(&raw)
+        .map_err(|e| VoxCpmError::Config(format!("invalid {}: {e}", path.display())))?;
+    let alpha = parsed
+        .lora_config
+        .and_then(|c| c.alpha.or(c.lora_alpha))
+        .or(parsed.alpha)
+        .or(parsed.lora_alpha);
+    Ok(alpha)
+}
+
+fn parse_lora_key(raw_key: &str) -> Option<(String, bool)> {
+    let normalized = raw_key.replace("._orig_mod.", ".");
+    for (suffix, is_a) in [
+        (".lora_A.weight", true),
+        (".lora_A", true),
+        (".lora_a.weight", true),
+        (".lora_a", true),
+        (".lora_B.weight", false),
+        (".lora_B", false),
+        (".lora_b.weight", false),
+        (".lora_b", false),
+    ] {
+        if let Some(prefix) = normalized.strip_suffix(suffix) {
+            return Some((prefix.to_owned(), is_a));
+        }
+    }
+    None
+}
+
+fn build_lora_adapters(
+    tensors: HashMap<String, Array>,
+    alpha_override: Option<f32>,
+) -> Result<HashMap<String, LoraAdapter>> {
+    let mut pairs: HashMap<String, (Option<Array>, Option<Array>)> = HashMap::new();
+    for (key, arr) in tensors {
+        if let Some((prefix, is_a)) = parse_lora_key(&key) {
+            let entry = pairs.entry(prefix).or_insert((None, None));
+            if is_a {
+                entry.0 = Some(arr);
+            } else {
+                entry.1 = Some(arr);
+            }
+        }
+    }
+
+    let mut adapters = HashMap::with_capacity(pairs.len());
+    for (prefix, (a_opt, b_opt)) in pairs {
+        let (Some(lora_a), Some(lora_b)) = (a_opt, b_opt) else {
+            return Err(VoxCpmError::weight(
+                prefix,
+                "incomplete LoRA pair (expected both lora_A and lora_B)",
+            ));
+        };
+        let a_shape = lora_a.shape();
+        let b_shape = lora_b.shape();
+        if a_shape.len() != 2 || b_shape.len() != 2 || a_shape[0] <= 0 || a_shape[0] != b_shape[1] {
+            return Err(VoxCpmError::weight(
+                prefix,
+                format!(
+                    "incompatible LoRA shapes: lora_A={a_shape:?}, lora_B={b_shape:?} (expected \
+                     [r, in] and [out, r])"
+                ),
+            ));
+        }
+        let rank = a_shape[0] as f32;
+        // Default to OpenBMB LoRAConfig convention (alpha = 2 * r) when lora_config.json is absent.
+        let alpha = alpha_override.unwrap_or(rank * 2.0);
+        let scale = alpha / rank;
+        adapters.insert(
+            prefix,
+            LoraAdapter {
+                lora_a,
+                lora_b,
+                scale,
+            },
+        );
+    }
+    Ok(adapters)
+}
+
+/// Resolve the effective [`VoicePrompt`] given an optional style `instruct`.
+///
+/// When `instruct` is non-empty and the voice prompt includes continuation audio (`prompt_audio`),
+/// automatically switches to VoxCPM2's Reference-Only Controllable Cloning mode (using `ref_audio`
+/// if available, or promoting `prompt_audio` to `ref_audio` for legacy continuation-only profiles)
+/// so the speaker's timbre is preserved while natural-language style control takes full effect.
+fn resolve_effective_voice_prompt<'a>(
+    voice_prompt: Option<&'a VoicePrompt>,
+    instruct: Option<&str>,
+) -> Option<Cow<'a, VoicePrompt>> {
+    let vp = voice_prompt?;
+    let has_instruct = instruct.is_some_and(|s| !s.trim().is_empty());
+    if !has_instruct || vp.prompt_audio.is_none() {
+        return Some(Cow::Borrowed(vp));
+    }
+    let ref_audio = vp.ref_audio.clone().or_else(|| vp.prompt_audio.clone());
+    debug!(
+        promoted_from_prompt = vp.ref_audio.is_none(),
+        "switching voice prompt to reference-only controllable cloning mode for style `instruct`"
+    );
+    Some(Cow::Owned(VoicePrompt {
+        ref_audio,
+        prompt_audio: None,
+        prompt_text: None,
+        trim_silence_vad: vp.trim_silence_vad,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_should_switch_to_controllable_ref_mode_when_instruct_applied_to_cloned_voice() {
+        let ultimate = VoicePrompt {
+            ref_audio: Some((vec![0.1, 0.2], 48_000)),
+            prompt_audio: Some((vec![0.1, 0.2], 48_000)),
+            prompt_text: Some("hello".into()),
+            trim_silence_vad: true,
+        };
+        // Default (no instruct) keeps full Ultimate Cloning (ref + prompt).
+        let eff_default = resolve_effective_voice_prompt(Some(&ultimate), None).expect("some");
+        assert!(eff_default.ref_audio.is_some());
+        assert!(eff_default.prompt_audio.is_some());
+        assert_eq!(eff_default.prompt_text.as_deref(), Some("hello"));
+
+        // With style instruct, drops continuation prompt and keeps ref_audio only.
+        let eff_styled =
+            resolve_effective_voice_prompt(Some(&ultimate), Some("calm studio podcast style"))
+                .expect("some");
+        assert!(eff_styled.ref_audio.is_some());
+        assert!(eff_styled.prompt_audio.is_none());
+        assert!(eff_styled.prompt_text.is_none());
+
+        // Legacy continuation-only saved voice promotes prompt_audio to ref_audio.
+        let legacy = VoicePrompt {
+            ref_audio: None,
+            prompt_audio: Some((vec![0.3, -0.3], 48_000)),
+            prompt_text: Some("old sample".into()),
+            trim_silence_vad: true,
+        };
+        let eff_legacy =
+            resolve_effective_voice_prompt(Some(&legacy), Some("gentle whisper")).expect("some");
+        assert_eq!(eff_legacy.ref_audio.as_ref().map(|(s, _)| s.len()), Some(2));
+        assert!(eff_legacy.prompt_audio.is_none());
+        assert!(eff_legacy.prompt_text.is_none());
+    }
+
+    #[test]
+    fn test_should_parse_openbmb_lora_keys_and_compute_scaled_delta() {
+        let mut tensors = HashMap::new();
+        // OpenBMB torch.compile-style key + standard key
+        tensors.insert(
+            "base_lm.layers.0._orig_mod.self_attn.q_proj.lora_A".to_string(),
+            Array::from_slice(&[1.0_f32, 0.0, 0.0, 1.0], &[2, 2]),
+        );
+        tensors.insert(
+            "base_lm.layers.0._orig_mod.self_attn.q_proj.lora_B".to_string(),
+            Array::from_slice(&[0.5_f32, 0.0, 0.0, 0.5], &[2, 2]),
+        );
+
+        let adapters = build_lora_adapters(tensors, Some(4.0)).expect("valid lora");
+        let adapter = adapters
+            .get("base_lm.layers.0.self_attn.q_proj")
+            .expect("normalized key present");
+        assert!((adapter.scale - 2.0).abs() < 1e-6);
+
+        let x = Array::from_slice(&[2.0_f32, -3.0], &[1, 2])
+            .as_dtype(Dtype::Bfloat16)
+            .expect("bf16");
+        let delta = adapter
+            .forward(&x)
+            .expect("lora forward")
+            .as_dtype(Dtype::Float32)
+            .expect("f32");
+        delta.eval().expect("eval");
+        let vals = delta.as_slice::<f32>();
+        assert!((vals[0] - 2.0).abs() < 0.05);
+        assert!((vals[1] + 3.0).abs() < 0.05);
+    }
 
     #[test]
     fn test_should_distinguish_prompt_fingerprints_and_evict_lru() {

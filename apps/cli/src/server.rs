@@ -30,7 +30,9 @@ use tracing::{info, warn};
 use voxcpm_rs_core::{
     BUILTIN_PRESETS, DEFAULT_MODEL_REPO, DEFAULT_QUEUE_CAPACITY, InferenceEngine, SaveVoiceInput,
     StreamEvent, SynthesisRequest, VoiceAudioKind, VoiceName, VoicePreset, VoicePrompt, VoiceStore,
-    audio::encode_wav_pcm16_bytes, expand_model_shorthand, text::chunk_text,
+    audio::encode_wav_pcm16_bytes,
+    expand_model_shorthand,
+    text::{chunk_text, normalize_text},
 };
 
 use crate::{
@@ -58,6 +60,10 @@ pub struct ServeArgs {
     /// Model shorthand (`8bit`, `4bit`, `bf16`), HF repo ID, or local directory path.
     #[arg(long, short = 'm', default_value = DEFAULT_MODEL_REPO, env = "VOXCPM_MODEL")]
     pub model: String,
+
+    /// Optional OpenBMB VoxCPM2 LoRA checkpoint directory or `.safetensors` file.
+    #[arg(long, env = "VOXCPM_LORA")]
+    pub lora: Option<PathBuf>,
 
     /// Address to bind the local HTTP server & WebUI to.
     #[arg(
@@ -222,6 +228,10 @@ struct TtsPayload {
     chunk_max_units: usize,
     #[serde(default = "default_stream_chunk_patches")]
     stream_chunk_patches: usize,
+    #[serde(default = "default_true")]
+    normalize_text: bool,
+    #[serde(default = "default_true")]
+    retry_badcase: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -325,6 +335,8 @@ impl TtsPayload {
             .auto_chunk(self.auto_chunk)
             .chunk_max_units(self.chunk_max_units)
             .stream_chunk_patches(self.stream_chunk_patches)
+            .normalize_text(self.normalize_text)
+            .retry_badcase(self.retry_badcase)
             .build();
         req.instruct = self.instruct.filter(|s| !s.trim().is_empty());
         req.voice_prompt = inline_prompt;
@@ -432,7 +444,13 @@ async fn preview_chunks(
     if payload.text.len() > voxcpm_rs_core::model::voxcpm2::MAX_TEXT_BYTES {
         return error_response(StatusCode::BAD_REQUEST, "text exceeds maximum byte limit");
     }
-    let chunks = chunk_text(&payload.text, payload.chunk_max_units);
+    let normalized = normalize_text(&payload.text);
+    let source = if normalized.trim().is_empty() {
+        payload.text.trim()
+    } else {
+        normalized.as_str()
+    };
+    let chunks = chunk_text(source, payload.chunk_max_units);
     Json(ChunkPreviewResponse { chunks }).into_response()
 }
 
@@ -749,9 +767,10 @@ pub async fn run(voices_dir: Option<PathBuf>, args: ServeArgs) -> Result<()> {
         idle_timeout = %idle_timeout.map_or_else(|| "off".into(), |d| format_duration_secs(d.as_secs())),
         "starting voxcpm server"
     );
-    let handle = InferenceEngine::spawn(&model_spec, args.queue_capacity)
-        .await
-        .with_context(|| format!("failed to initialize model '{model_spec}'"))?;
+    let handle =
+        InferenceEngine::spawn_with_lora(&model_spec, args.lora.clone(), args.queue_capacity)
+            .await
+            .with_context(|| format!("failed to initialize model '{model_spec}'"))?;
 
     let activity = Arc::new(ActivityTracker::new(idle_timeout));
     let shutdown_notify = Arc::new(Notify::new());

@@ -6,22 +6,29 @@
 <title>VoxCPM2 — AI 语音合成与声音克隆</title>
 <style>
   :root {
-    --bg: #0c0f16;
-    --surface: #131823;
-    --surface-2: #1a2130;
-    --surface-3: #222b3e;
-    --border: #252e42;
-    --border-hi: #3a4866;
-    --text: #eef2fa;
-    --muted: #8f9bb3;
-    --accent: #38bdf8;
-    --accent-bg: rgba(56, 189, 248, 0.12);
-    --amber: #f59e0b;
-    --amber-bg: rgba(245, 158, 11, 0.13);
-    --ok: #34d399;
-    --danger: #f87171;
+    --bg: #faf9f5;
+    --surface: #ffffff;
+    --surface-2: #f4f1ea;
+    --surface-3: #ece7dc;
+    --border: #e6e1d6;
+    --border-hi: #d3ccbe;
+    --text: #1f1d1a;
+    --muted: #6f6a61;
+    --accent: #c96442;
+    --accent-hover: #b55434;
+    --accent-bg: #fbf1ec;
+    --accent-border: rgba(201, 100, 66, 0.36);
+    --amber: #9c6322;
+    --amber-bg: #fbf4e6;
+    --ok: #2d7a56;
+    --ok-bg: #edf7f1;
+    --danger: #b93b2f;
+    --danger-bg: #fdf1f0;
+    --shadow-sm: 0 1px 2px rgba(28, 24, 18, 0.04);
+    --shadow-md: 0 2px 10px rgba(28, 24, 18, 0.045), 0 1px 2px rgba(28, 24, 18, 0.03);
     --radius: 14px;
-    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
+    --serif: "Iowan Old Style", "New York", "Songti SC", "STSong", Georgia, serif;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
   * { box-sizing: border-box; }
@@ -32,140 +39,199 @@
   }
   button, input, textarea { font: inherit; color: inherit; }
 
-  .app { max-width: 900px; margin: 0 auto; padding: 20px 20px 64px; }
+  .app {
+    width: 100%; max-width: none; margin: 0;
+    padding: 18px clamp(20px, 3vw, 44px) 56px;
+  }
 
   /* Top Navigation Bar */
   .topbar {
     display: flex; align-items: center; justify-content: space-between;
-    gap: 14px; flex-wrap: wrap; margin-bottom: 24px;
+    gap: 16px; flex-wrap: wrap; margin-bottom: 20px;
     padding-bottom: 16px; border-bottom: 1px solid var(--border);
   }
-  .brand { display: flex; align-items: center; gap: 11px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
   .logo {
-    width: 36px; height: 36px; border-radius: 10px;
-    background: linear-gradient(135deg, #38bdf8, #6366f1 65%, #f59e0b);
-    display: grid; place-items: center; font-weight: 800; color: #090c12;
-    font-size: 14px; letter-spacing: -0.4px;
-    box-shadow: 0 6px 20px rgba(56, 189, 248, 0.25);
+    width: 38px; height: 38px; border-radius: 10px;
+    background: var(--accent);
+    display: grid; place-items: center; font-weight: 700; color: #fffaf6;
+    font-family: var(--serif); font-size: 15px; letter-spacing: -0.3px;
+    box-shadow: 0 2px 8px rgba(201, 100, 66, 0.24);
   }
-  .brand-title { font-size: 17px; font-weight: 700; letter-spacing: -0.2px; }
+  .brand-title {
+    font-family: var(--serif); font-size: 19px; font-weight: 700;
+    letter-spacing: -0.2px; color: var(--text); line-height: 1.2;
+  }
   .status-inline {
     display: inline-flex; align-items: center; gap: 6px;
-    font-size: 12px; color: var(--muted);
+    font-size: 12.5px; color: var(--muted);
   }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
-  .dot.ok { background: var(--ok); box-shadow: 0 0 8px rgba(52, 211, 153, 0.75); }
-  .dot.err { background: var(--danger); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--border-hi); }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg); }
+  .dot.err { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-bg); }
 
   /* Primary 2-Tab Navigation */
   .nav-tabs {
-    display: inline-flex; background: var(--surface); padding: 4px;
+    display: inline-flex; background: var(--surface-2); padding: 4px;
     border-radius: 12px; border: 1px solid var(--border); gap: 4px;
   }
   .nav-tab {
     display: inline-flex; align-items: center; gap: 7px;
     border: none; background: transparent; color: var(--muted);
-    padding: 8px 16px; border-radius: 9px; font-weight: 600; font-size: 14px;
+    padding: 8px 18px; border-radius: 9px; font-weight: 600; font-size: 14px;
     cursor: pointer; transition: all 0.15s;
   }
   .nav-tab:hover { color: var(--text); }
   .nav-tab.active {
-    background: var(--surface-3); color: var(--text);
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+    background: var(--surface); color: var(--text);
+    box-shadow: var(--shadow-sm);
   }
   .badge-count {
     font-size: 11px; font-family: var(--mono); font-weight: 700;
-    padding: 1px 6px; border-radius: 999px;
+    padding: 1px 7px; border-radius: 999px;
     background: var(--accent-bg); color: var(--accent);
   }
 
   /* Language Switcher */
   .lang-switch {
-    display: inline-flex; background: var(--surface); padding: 3px;
+    display: inline-flex; background: var(--surface-2); padding: 3px;
     border-radius: 999px; border: 1px solid var(--border);
   }
   .lang-btn {
     border: none; background: transparent; color: var(--muted);
-    padding: 4px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    padding: 4px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
     cursor: pointer; transition: all 0.15s;
   }
-  .lang-btn.active { background: var(--surface-3); color: var(--text); }
+  .lang-btn.active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+
+  /* Full-Width Workspace Grid */
+  .workspace-grid {
+    display: grid; grid-template-columns: minmax(360px, 440px) minmax(0, 1fr);
+    gap: 18px; align-items: start;
+  }
+  .workspace-col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+  @media (max-width: 1080px) {
+    .workspace-grid { grid-template-columns: 1fr; }
+  }
 
   /* Cards & Sections */
   .card {
     background: var(--surface); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 20px; margin-bottom: 16px;
+    border-radius: var(--radius); padding: 20px 22px; margin-bottom: 18px;
+    box-shadow: var(--shadow-md);
   }
+  .workspace-grid .card { margin-bottom: 0; }
   .section-head {
     display: flex; align-items: center; justify-content: space-between;
     gap: 10px; flex-wrap: wrap; margin-bottom: 14px;
   }
   .section-title {
-    display: flex; align-items: center; gap: 8px;
-    font-size: 15px; font-weight: 700; color: var(--text); margin: 0;
+    display: flex; align-items: center; gap: 9px;
+    font-size: 15.5px; font-weight: 700; color: var(--text); margin: 0;
+    letter-spacing: -0.1px;
   }
   .step-num {
-    width: 22px; height: 22px; border-radius: 50%;
+    width: 24px; height: 24px; border-radius: 50%;
     background: var(--accent-bg); color: var(--accent);
+    border: 1px solid var(--accent-border);
     display: inline-grid; place-items: center; font-size: 12px; font-weight: 700;
   }
   .muted { color: var(--muted); font-size: 13px; }
   .group-label {
-    font-size: 12px; font-weight: 600; color: var(--muted);
-    margin: 12px 0 8px; display: flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 650; color: var(--muted);
+    letter-spacing: 0.02em;
+    margin: 14px 0 9px; display: flex; align-items: center; gap: 6px;
   }
   .group-label:first-of-type { margin-top: 0; }
 
   /* Voice Selector Grid */
   .voice-grid {
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
-    gap: 9px;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+    gap: 10px;
   }
   .voice-card {
-    position: relative; text-align: left; padding: 11px 12px;
-    border-radius: 10px; background: var(--bg); border: 1px solid var(--border);
-    cursor: pointer; transition: all 0.15s; display: flex; flex-direction: column; gap: 3px;
+    position: relative; text-align: left; padding: 12px 13px;
+    border-radius: 11px; background: var(--bg); border: 1px solid var(--border);
+    cursor: pointer; transition: all 0.15s; display: flex; flex-direction: column; gap: 4px;
+    min-width: 0;
   }
   .voice-card:hover { border-color: var(--border-hi); background: var(--surface-2); }
   .voice-card.selected {
     border-color: var(--accent); background: var(--accent-bg);
-    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
+    box-shadow: 0 0 0 1px var(--accent-border);
   }
-  .voice-card .vc-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-  .voice-card .vc-name { font-size: 13.5px; font-weight: 650; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .voice-card .vc-sub { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .voice-card .vc-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; min-width: 0; }
+  .voice-card .vc-name {
+    font-size: 13.5px; font-weight: 650; color: var(--text);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0;
+  }
+  .voice-card .vc-actions {
+    display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
+  }
+  .vc-icon-btn {
+    border: none; background: transparent; color: var(--muted);
+    width: 24px; height: 24px; border-radius: 6px;
+    display: inline-grid; place-items: center; cursor: pointer;
+    font-size: 12px; line-height: 1; transition: all 0.14s; padding: 0;
+  }
+  .vc-icon-btn:hover { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+  .vc-icon-btn.del:hover { background: var(--danger-bg); color: var(--danger); }
+  .voice-card .vc-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .voice-card.clone-cta {
-    border-style: dashed; border-color: rgba(245, 158, 11, 0.5);
-    background: rgba(245, 158, 11, 0.06); align-items: center; justify-content: center;
-    text-align: center; min-height: 62px; color: #fbbf24; font-weight: 650;
+    border-style: dashed; border-color: var(--accent-border);
+    background: var(--accent-bg); align-items: center; justify-content: center;
+    text-align: center; min-height: 62px; color: var(--accent); font-weight: 650;
   }
-  .voice-card.clone-cta:hover { background: var(--amber-bg); border-color: var(--amber); }
+  .voice-card.clone-cta:hover { background: #f7e4da; border-color: var(--accent); }
+
+  /* Inline Style Bar directly below My Cloned Voices */
+  .cloned-style-bar {
+    margin-top: 12px; padding: 13px 15px; border-radius: 11px;
+    background: var(--bg); border: 1px solid var(--accent-border);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .cloned-style-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap;
+  }
+  .cloned-style-title {
+    font-size: 13px; font-weight: 650; color: var(--text);
+    display: flex; align-items: center; gap: 6px;
+  }
+  .mode-pill {
+    font-size: 11.5px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+  }
+  .mode-pill.ultimate { border-color: rgba(45, 122, 86, 0.35); background: var(--ok-bg); color: var(--ok); }
+  .mode-pill.controllable { border-color: var(--accent-border); background: var(--accent-bg); color: var(--accent); }
 
   /* Speed & Tone Controls */
   .controls-bar {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 18px;
+    display: flex; flex-direction: column; gap: 14px;
   }
-  @media (max-width: 700px) { .controls-bar { grid-template-columns: 1fr; } }
+  @media (max-width: 1080px) and (min-width: 720px) {
+    .controls-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  }
   .control-block {
     background: var(--bg); border: 1px solid var(--border);
-    border-radius: 11px; padding: 13px 14px;
+    border-radius: 11px; padding: 14px 15px;
   }
   .control-head {
     display: flex; justify-content: space-between; align-items: center;
-    margin-bottom: 10px; font-size: 13px; font-weight: 600;
+    margin-bottom: 10px; font-size: 13px; font-weight: 650; color: var(--text);
   }
   .speed-val {
-    font-family: var(--mono); font-size: 14px; font-weight: 700;
+    font-family: var(--mono); font-size: 13px; font-weight: 700;
     color: var(--accent); background: var(--accent-bg);
     padding: 2px 9px; border-radius: 999px;
   }
   .pill-row { display: flex; gap: 6px; flex-wrap: wrap; }
   .chip {
     border: 1px solid var(--border); background: var(--surface);
-    color: var(--muted); padding: 5px 11px; border-radius: 999px;
+    color: var(--muted); padding: 5px 12px; border-radius: 999px;
     font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all 0.14s;
   }
-  .chip:hover { color: var(--text); border-color: var(--border-hi); }
+  .chip:hover { color: var(--text); border-color: var(--border-hi); background: var(--surface-2); }
   .chip.active {
     background: var(--accent-bg); border-color: var(--accent); color: var(--accent);
   }
@@ -175,107 +241,116 @@
   textarea, input[type="text"], input[type="number"] {
     width: 100%; background: var(--bg); border: 1px solid var(--border);
     border-radius: 10px; padding: 12px 14px; color: var(--text);
-    outline: none; transition: border-color 0.15s;
+    outline: none; transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
   }
-  textarea:focus, input:focus { border-color: var(--accent); }
-  textarea#textInput { min-height: 132px; font-size: 15.5px; line-height: 1.65; resize: vertical; }
+  textarea:focus, input:focus {
+    background: var(--surface); border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(201, 100, 66, 0.12);
+  }
+  textarea#textInput { min-height: 220px; font-size: 15.5px; line-height: 1.7; resize: vertical; }
   label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; font-weight: 500; }
 
   /* Buttons */
   .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  .row > .grow { flex: 1 1 180px; }
+  .row > .grow { flex: 1 1 220px; }
   .btn {
     display: inline-flex; align-items: center; justify-content: center; gap: 7px;
-    padding: 10px 16px; border-radius: 10px; border: 1px solid var(--border-hi);
-    background: var(--surface-2); color: var(--text); cursor: pointer;
+    padding: 9px 16px; border-radius: 10px; border: 1px solid var(--border-hi);
+    background: var(--surface); color: var(--text); cursor: pointer;
     font-weight: 600; font-size: 14px; transition: all 0.15s; text-decoration: none;
+    box-shadow: var(--shadow-sm);
   }
-  .btn:hover:not(:disabled) { border-color: var(--accent); background: var(--surface-3); }
+  .btn:hover:not(:disabled) { border-color: var(--accent); background: var(--surface-2); }
   .btn:disabled { opacity: 0.45; cursor: not-allowed; }
   .btn.primary {
-    background: linear-gradient(135deg, #0ea5e9, #2563eb);
-    border-color: #38bdf8; color: #fff; padding: 11px 22px; font-size: 15px;
-    box-shadow: 0 6px 20px rgba(14, 165, 233, 0.28);
+    background: var(--accent); border-color: var(--accent); color: #ffffff;
+    padding: 10px 22px; font-size: 14.5px;
+    box-shadow: 0 2px 8px rgba(201, 100, 66, 0.25);
   }
-  .btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
-  .btn.amber { background: var(--amber-bg); border-color: rgba(245, 158, 11, 0.5); color: #fbbf24; }
-  .btn.danger { background: rgba(248, 113, 113, 0.12); border-color: rgba(248, 113, 113, 0.4); color: #fca5a5; }
-  .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 6px 10px; font-size: 13px; }
+  .btn.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn.amber { background: var(--amber-bg); border-color: rgba(156, 99, 34, 0.32); color: var(--amber); box-shadow: none; }
+  .btn.amber:hover:not(:disabled) { background: #f6e7cb; border-color: var(--amber); }
+  .btn.danger { background: var(--danger-bg); border-color: rgba(185, 59, 47, 0.32); color: var(--danger); box-shadow: none; }
+  .btn.danger:hover:not(:disabled) { background: #fae1df; border-color: var(--danger); }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 6px 10px; font-size: 13px; box-shadow: none; }
   .btn.ghost:hover { color: var(--text); background: var(--surface-2); border-color: transparent; }
-  .btn.sm { padding: 5px 10px; font-size: 12.5px; border-radius: 7px; }
+  .btn.sm { padding: 6px 11px; font-size: 12.5px; border-radius: 8px; }
   .btn.recording {
-    background: rgba(239, 68, 68, 0.25); border-color: #ef4444; color: #fecaca;
+    background: var(--danger); border-color: var(--danger); color: #ffffff;
     animation: pulse 1.2s infinite;
   }
-  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.65; } }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.72; } }
 
   /* Audio Player Result */
   .player-card {
-    border-color: rgba(56, 189, 248, 0.35);
-    background: linear-gradient(180deg, rgba(56, 189, 248, 0.05), var(--surface) 45%);
+    border-color: var(--accent-border);
+    background: linear-gradient(180deg, #fffaf7, var(--surface) 45%);
   }
   .wave-box {
     background: var(--bg); border: 1px solid var(--border);
     border-radius: 10px; padding: 8px 10px; margin-bottom: 12px;
   }
-  canvas#waveform { width: 100%; height: 76px; display: block; cursor: pointer; }
+  canvas#waveform { width: 100%; height: 78px; display: block; cursor: pointer; }
   audio { width: 100%; height: 38px; }
 
   /* Clone Wizard Cards */
   .clone-methods {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 14px;
   }
-  @media (max-width: 680px) { .clone-methods { grid-template-columns: 1fr; } }
+  @media (max-width: 760px) { .clone-methods { grid-template-columns: 1fr; } }
   .source-box {
     background: var(--bg); border: 1.5px dashed var(--border-hi);
-    border-radius: 12px; padding: 18px 16px; text-align: center;
-    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    border-radius: 12px; padding: 20px 18px; text-align: center;
+    display: flex; flex-direction: column; align-items: center; gap: 11px;
     transition: all 0.15s;
   }
   .source-box.dragover { border-color: var(--accent); background: var(--accent-bg); }
   .source-icon { font-size: 28px; line-height: 1; }
-  .source-title { font-weight: 700; font-size: 14.5px; }
+  .source-title { font-weight: 700; font-size: 15px; color: var(--text); }
   .read-prompt {
     background: var(--surface); border: 1px solid var(--border);
-    border-radius: 8px; padding: 9px 11px; font-size: 12.5px; color: var(--muted);
-    text-align: left; width: 100%; line-height: 1.5;
+    border-radius: 9px; padding: 10px 13px; font-size: 13px; color: var(--text);
+    text-align: left; width: 100%; line-height: 1.6;
   }
   .meter {
-    height: 6px; width: 100%; background: var(--surface-2);
+    height: 6px; width: 100%; background: var(--surface-3);
     border-radius: 999px; overflow: hidden; display: none;
   }
   .meter.active { display: block; }
-  .meter-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--ok), var(--amber), var(--danger)); transition: width 0.05s; }
+  .meter-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--ok), #d98c2b, var(--danger)); transition: width 0.05s; }
 
   .loaded-audio-banner {
     display: flex; flex-direction: column; gap: 8px;
-    background: rgba(52, 211, 153, 0.08); border: 1px solid rgba(52, 211, 153, 0.35);
+    background: var(--ok-bg); border: 1px solid rgba(45, 122, 86, 0.3);
     border-radius: 10px; padding: 12px 14px; margin-top: 10px;
   }
 
-  .mode-radio-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-  @media (max-width: 680px) { .mode-radio-grid { grid-template-columns: 1fr; } }
+  .mode-radio-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 720px) { .mode-radio-grid { grid-template-columns: 1fr; } }
   .radio-card {
-    text-align: left; padding: 13px 14px; border-radius: 10px;
+    text-align: left; padding: 14px 16px; border-radius: 11px;
     background: var(--bg); border: 1.5px solid var(--border);
     cursor: pointer; transition: all 0.15s;
   }
-  .radio-card:hover { border-color: var(--border-hi); }
+  .radio-card:hover { border-color: var(--border-hi); background: var(--surface-2); }
   .radio-card.active { border-color: var(--accent); background: var(--accent-bg); }
-  .radio-card .rc-title { font-weight: 700; font-size: 14px; margin-bottom: 3px; }
-  .radio-card .rc-desc { font-size: 12.5px; color: var(--muted); }
+  .radio-card .rc-title { font-weight: 700; font-size: 14.5px; margin-bottom: 4px; color: var(--text); }
+  .radio-card .rc-desc { font-size: 13px; color: var(--muted); }
 
   /* Saved Voices Management Grid */
-  .saved-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+  .saved-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
   .saved-card {
     background: var(--bg); border: 1px solid var(--border);
-    border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+    border-radius: 11px; padding: 14px 16px; display: flex; flex-direction: column; gap: 9px;
   }
-  .saved-card .sc-name { font-weight: 700; font-size: 14px; }
+  .saved-card .sc-name { font-weight: 700; font-size: 14.5px; color: var(--text); }
   .saved-card .sc-meta { font-size: 12px; color: var(--muted); }
 
   /* History List */
-  .history-list { display: flex; flex-direction: column; gap: 10px; }
+  .history-list {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px;
+  }
+  @media (max-width: 640px) { .history-list { grid-template-columns: 1fr; } }
   .hist-item {
     background: var(--bg); border: 1px solid var(--border);
     border-radius: 10px; padding: 12px 14px;
@@ -286,23 +361,23 @@
   /* Advanced Collapsed Drawer */
   details.advanced {
     background: var(--surface); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 14px 18px; margin-top: 16px;
+    border-radius: var(--radius); padding: 14px 20px; margin-top: 18px;
+    box-shadow: var(--shadow-sm);
   }
   details.advanced summary {
     cursor: pointer; font-weight: 600; font-size: 13.5px; color: var(--muted);
     user-select: none; list-style: none; display: flex; align-items: center; justify-content: space-between;
   }
   details.advanced summary::-webkit-details-marker { display: none; }
-  details.advanced[open] summary { margin-bottom: 14px; color: var(--text); }
-  .adv-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
-  @media (max-width: 640px) { .adv-grid { grid-template-columns: 1fr; } }
-  .range-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
-  .range-row span:last-child { font-family: var(--mono); color: var(--accent); }
+  details.advanced[open] summary { margin-bottom: 16px; color: var(--text); }
+  .adv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  .range-row { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--muted); }
+  .range-row span:last-child { font-family: var(--mono); color: var(--accent); font-weight: 650; }
   .check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; }
   .check-row input { width: 15px; height: 15px; accent-color: var(--accent); }
   .cli-box {
-    background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
-    padding: 10px 12px; font-family: var(--mono); font-size: 11.5px; color: #93c5fd;
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px;
+    padding: 11px 14px; font-family: var(--mono); font-size: 12px; color: #3f3a33;
     white-space: pre-wrap; word-break: break-all; margin-top: 8px;
   }
   .telemetry-strip {
@@ -311,19 +386,19 @@
   }
   .chunk-preview {
     margin-top: 10px; background: var(--bg); border: 1px solid var(--border);
-    border-radius: 8px; padding: 8px 10px; font-size: 12.5px; display: none;
+    border-radius: 9px; padding: 10px 12px; font-size: 13px; display: none;
   }
   .chunk-preview.open { display: block; }
-  .chunk-pill { padding: 4px 8px; border-left: 2px solid var(--accent); background: var(--surface-2); margin: 4px 0; border-radius: 4px; }
+  .chunk-pill { padding: 5px 10px; border-left: 2px solid var(--accent); background: var(--surface); margin: 5px 0; border-radius: 5px; }
 
   .toast {
-    position: fixed; bottom: 22px; right: 22px; z-index: 99;
-    background: var(--surface-3); border: 1px solid var(--border-hi);
-    padding: 11px 16px; border-radius: 10px; font-size: 13.5px; font-weight: 500;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); display: none;
+    position: fixed; bottom: 24px; right: 24px; z-index: 99;
+    background: var(--surface); border: 1px solid var(--border-hi); color: var(--text);
+    padding: 12px 18px; border-radius: 11px; font-size: 13.5px; font-weight: 550;
+    box-shadow: 0 10px 30px rgba(28, 24, 18, 0.14); display: none;
   }
-  .toast.ok { border-color: var(--ok); color: #a7f3d0; }
-  .toast.err { border-color: var(--danger); color: #fecaca; }
+  .toast.ok { border-color: var(--ok); background: var(--ok-bg); color: var(--ok); }
+  .toast.err { border-color: var(--danger); background: var(--danger-bg); color: var(--danger); }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -375,100 +450,115 @@
       <div id="myVoicesSection" class="hidden">
         <div class="group-label" data-i18n="grpMyVoices"></div>
         <div class="voice-grid" id="myVoiceGrid"></div>
+        <div id="clonedStyleBar" class="cloned-style-bar hidden">
+          <div class="cloned-style-head">
+            <div class="cloned-style-title" id="clonedStyleTitle"></div>
+            <span class="mode-pill" id="clonedModePill"></span>
+          </div>
+          <div class="pill-row" id="clonedStyleChips"></div>
+          <div id="clonedCustomStyleWrap" class="hidden">
+            <input id="clonedCustomStyleInput" type="text" />
+          </div>
+        </div>
       </div>
 
       <div class="group-label" data-i18n="grpPresetVoices"></div>
       <div class="voice-grid" id="presetVoiceGrid"></div>
     </section>
 
-    <!-- Step 2: Speed & Tone -->
-    <section class="card">
-      <div class="section-head">
-        <h2 class="section-title"><span class="step-num">2</span><span data-i18n="stepControls"></span></h2>
-      </div>
-      <div class="controls-bar">
-        <!-- Speed & Pitch Control -->
-        <div class="control-block">
-          <div class="control-head">
-            <span data-i18n="lblSpeed"></span>
-            <span class="speed-val" id="speedReadout">1.0x</span>
-          </div>
-          <div class="pill-row" id="speedPills">
-            <button type="button" class="chip" data-speed="0.8">0.8x</button>
-            <button type="button" class="chip active" data-speed="1.0">1.0x</button>
-            <button type="button" class="chip" data-speed="1.2">1.2x</button>
-            <button type="button" class="chip" data-speed="1.5">1.5x</button>
-          </div>
-          <input id="optSpeed" type="range" min="0.5" max="2.0" step="0.05" value="1.0" />
-          <label class="check-row" style="margin-top: 10px;">
-            <input type="checkbox" id="optPreservePitch" checked />
-            <span data-i18n="lblPreservePitch"></span>
-          </label>
-          <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);">
+    <!-- Wide Two-Column Workspace: Step 2 (Controls) + Step 3 (Text & Player) -->
+    <div class="workspace-grid">
+      <!-- Step 2: Speed & Tone -->
+      <section class="card">
+        <div class="section-head">
+          <h2 class="section-title"><span class="step-num">2</span><span data-i18n="stepControls"></span></h2>
+        </div>
+        <div class="controls-bar">
+          <!-- Speed & Pitch Control -->
+          <div class="control-block">
             <div class="control-head">
-              <span data-i18n="lblPitch"></span>
-              <span class="speed-val" id="pitchReadout">0 st</span>
+              <span data-i18n="lblSpeed"></span>
+              <span class="speed-val" id="speedReadout">1.0x</span>
             </div>
-            <div class="pill-row" id="pitchPills"></div>
-            <input id="optPitch" type="range" min="-4.0" max="4.0" step="0.5" value="0" />
+            <div class="pill-row" id="speedPills">
+              <button type="button" class="chip" data-speed="0.8">0.8x</button>
+              <button type="button" class="chip active" data-speed="1.0">1.0x</button>
+              <button type="button" class="chip" data-speed="1.2">1.2x</button>
+              <button type="button" class="chip" data-speed="1.5">1.5x</button>
+            </div>
+            <input id="optSpeed" type="range" min="0.5" max="2.0" step="0.05" value="1.0" />
+            <label class="check-row" style="margin-top: 10px;">
+              <input type="checkbox" id="optPreservePitch" checked />
+              <span data-i18n="lblPreservePitch"></span>
+            </label>
+            <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);">
+              <div class="control-head">
+                <span data-i18n="lblPitch"></span>
+                <span class="speed-val" id="pitchReadout">0 st</span>
+              </div>
+              <div class="pill-row" id="pitchPills"></div>
+              <input id="optPitch" type="range" min="-4.0" max="4.0" step="0.5" value="0" />
+            </div>
+          </div>
+
+          <!-- Tone / Emotion Control -->
+          <div class="control-block">
+            <div class="control-head">
+              <span data-i18n="lblTone"></span>
+              <span class="muted" id="toneHint"></span>
+            </div>
+            <div class="pill-row" id="toneChips"></div>
+            <div id="customToneWrap" class="hidden" style="margin-top: 10px;">
+              <input id="customInstructInput" type="text" />
+            </div>
           </div>
         </div>
+      </section>
 
-        <!-- Tone / Emotion Control -->
-        <div class="control-block">
-          <div class="control-head">
-            <span data-i18n="lblTone"></span>
-            <span class="muted" id="toneHint"></span>
+      <div class="workspace-col">
+        <!-- Step 3: Text & Speak -->
+        <section class="card">
+          <div class="section-head">
+            <h2 class="section-title"><span class="step-num">3</span><span data-i18n="stepText"></span></h2>
+            <span class="muted" id="charCount">0</span>
           </div>
-          <div class="pill-row" id="toneChips"></div>
-          <div id="customToneWrap" class="hidden" style="margin-top: 10px;">
-            <input id="customInstructInput" type="text" />
+          <textarea id="textInput"></textarea>
+          <div class="row" style="margin-top: 14px; justify-content: space-between;">
+            <div class="row">
+              <button type="button" class="btn ghost" id="btnSample1" data-i18n="btnSample1"></button>
+              <button type="button" class="btn ghost" id="btnSample2" data-i18n="btnSample2"></button>
+            </div>
+            <div class="row">
+              <button type="button" class="btn danger hidden" id="btnStop" data-i18n="btnStop"></button>
+              <button type="button" class="btn" id="btnBatch" data-i18n="btnGenerateWav"></button>
+              <button type="button" class="btn primary" id="btnStream" data-i18n="btnSpeakNow"></button>
+            </div>
           </div>
-        </div>
-      </div>
-    </section>
+        </section>
 
-    <!-- Step 3: Text & Speak -->
-    <section class="card">
-      <div class="section-head">
-        <h2 class="section-title"><span class="step-num">3</span><span data-i18n="stepText"></span></h2>
-        <span class="muted" id="charCount">0</span>
+        <!-- Output Audio Player (Revealed when audio is ready or streaming) -->
+        <section class="card player-card hidden" id="playerCard">
+          <div class="section-head">
+            <h2 class="section-title" id="playerStatusTitle"></h2>
+            <span class="muted" id="playerSummary"></span>
+          </div>
+          <div class="wave-box">
+            <canvas id="waveform" width="1000" height="156"></canvas>
+          </div>
+          <audio id="mainAudio" controls></audio>
+          <div class="row" style="margin-top: 12px; justify-content: space-between;">
+            <div class="row">
+              <a class="btn sm primary hidden" id="btnDownloadWav" download="voxcpm2.wav" data-i18n="btnDownload"></a>
+              <button type="button" class="btn sm amber hidden" id="btnSendToClone" data-i18n="btnCloneFromOut"></button>
+            </div>
+            <span class="muted" data-i18n="fmtNote"></span>
+          </div>
+        </section>
       </div>
-      <textarea id="textInput"></textarea>
-      <div class="row" style="margin-top: 12px; justify-content: space-between;">
-        <div class="row">
-          <button type="button" class="btn ghost" id="btnSample1" data-i18n="btnSample1"></button>
-          <button type="button" class="btn ghost" id="btnSample2" data-i18n="btnSample2"></button>
-        </div>
-        <div class="row">
-          <button type="button" class="btn danger hidden" id="btnStop" data-i18n="btnStop"></button>
-          <button type="button" class="btn" id="btnBatch" data-i18n="btnGenerateWav"></button>
-          <button type="button" class="btn primary" id="btnStream" data-i18n="btnSpeakNow"></button>
-        </div>
-      </div>
-    </section>
-
-    <!-- Output Audio Player (Revealed when audio is ready or streaming) -->
-    <section class="card player-card hidden" id="playerCard">
-      <div class="section-head">
-        <h2 class="section-title" id="playerStatusTitle"></h2>
-        <span class="muted" id="playerSummary"></span>
-      </div>
-      <div class="wave-box">
-        <canvas id="waveform" width="800" height="152"></canvas>
-      </div>
-      <audio id="mainAudio" controls></audio>
-      <div class="row" style="margin-top: 12px; justify-content: space-between;">
-        <div class="row">
-          <a class="btn sm primary hidden" id="btnDownloadWav" download="voxcpm2.wav" data-i18n="btnDownload"></a>
-          <button type="button" class="btn sm amber hidden" id="btnSendToClone" data-i18n="btnCloneFromOut"></button>
-        </div>
-        <span class="muted" data-i18n="fmtNote"></span>
-      </div>
-    </section>
+    </div>
 
     <!-- Recent History -->
-    <section class="card hidden" id="historyCard">
+    <section class="card hidden" id="historyCard" style="margin-top: 18px;">
       <div class="section-head">
         <h2 class="section-title" data-i18n="historyTitle"></h2>
         <button type="button" class="btn sm ghost" id="btnClearHistory" data-i18n="btnClear"></button>
@@ -484,8 +574,8 @@
       </summary>
       <div class="adv-grid">
         <div>
-          <div class="range-row"><span data-i18n="lblSteps"></span><span id="valSteps">10</span></div>
-          <input id="optSteps" type="range" min="1" max="32" step="1" value="10" />
+          <div class="range-row"><span data-i18n="lblSteps"></span><span id="valSteps">15</span></div>
+          <input id="optSteps" type="range" min="1" max="32" step="1" value="15" />
         </div>
         <div>
           <div class="range-row"><span data-i18n="lblCfg"></span><span id="valCfg">2.0</span></div>
@@ -633,12 +723,16 @@
   'use strict';
 
   const TONES = [
-    { id: 'default', en: 'Default', zh: '默认', instruct: '' },
+    { id: 'default', en: 'Original Voice', zh: '原声默认', instruct: '' },
+    { id: 'podcast', en: 'Tech Podcast', zh: '科技播客', instruct: 'calm conversational studio podcast style, warm steady pace, clear articulation, natural breathing' },
+    { id: 'studio-host', en: 'Studio Host', zh: '演播室主持', instruct: 'polished warm studio host style, engaging natural broadcast cadence, articulate and confident' },
+    { id: 'news', en: 'News Broadcast', zh: '新闻联播', instruct: 'authoritative formal news anchor broadcast style, crisp diction, measured steady professional pace' },
+    { id: 'storyteller', en: 'Bedtime Story', zh: '温柔睡前', instruct: 'gentle soothing bedtime storyteller style, softer volume, unhurried slower pace, warm expressive intonation' },
+    { id: 'energetic', en: 'Energetic Creator', zh: '活力解说', instruct: 'bright enthusiastic video creator narration style, lively dynamic intonation, slightly faster upbeat pace, emphasizing key points' },
+    { id: 'whisper', en: 'Soft Whisper', zh: '轻柔耳语', instruct: 'soft intimate low-volume whispering style, gentle breathy calm tone, slow relaxed pace' },
+    { id: 'tech-explainer', en: 'Bilingual Lecturer', zh: '双语技术讲师', instruct: 'clear knowledgeable technical lecturer style, measured informative pace, natural fluent Chinese and English transitions' },
+    { id: 'assistant', en: 'Polite Assistant', zh: '礼貌助手', instruct: 'clear polite helpful voice assistant style, friendly neutral tone, crisp pronunciation' },
     { id: 'warm', en: 'Warm & Friendly', zh: '自然亲切', instruct: 'warm friendly natural conversational tone' },
-    { id: 'calm', en: 'Calm & Clear', zh: '沉稳清晰', instruct: 'calm steady clear studio tone, balanced pacing' },
-    { id: 'cheerful', en: 'Cheerful', zh: '开心活泼', instruct: 'cheerful bright energetic tone, upbeat expression' },
-    { id: 'gentle', en: 'Gentle & Slow', zh: '温柔舒缓', instruct: 'gentle soothing warm voice, relaxed slower pace' },
-    { id: 'whisper', en: 'Soft Whisper', zh: '轻声耳语', instruct: 'soft quiet intimate whispering voice, gentle breathy tone' },
     { id: 'custom', en: 'Custom...', zh: '自定义...', instruct: null },
   ];
 
@@ -663,6 +757,9 @@
       btnCloneNew: '克隆新声音',
       grpMyVoices: '我的克隆声音',
       grpPresetVoices: '内置声音',
+      clonedStyleFor: (name) => `为「${name}」选择演绎风格`,
+      modeUltimate: '🎯 原声高保真续写',
+      modeControllable: '🎛️ 可控风格克隆（保留你的音色）',
       defaultVoiceName: '默认自然声音',
       defaultVoiceSub: '清晰自然，中英通用',
       stepControls: '调节语速、音调与语气',
@@ -714,10 +811,10 @@
       chunksHeader: (n) => `将自动拆分为 ${n} 段：`,
       // Clone Wizard
       cloneStep1: '提供 5–15 秒清晰人声',
-      cloneStep1Tip: '环境越安静、吐字越清晰，克隆效果越好',
+      cloneStep1Tip: '安静环境近麦录音，用平时聊天的自然语速和语气说（不要刻意慢速念稿），克隆效果最自然',
       cloneMicTitle: '直接用麦克风录一段',
-      sampleReadPrompt: '推荐照着读这段话：「今天天气真不错，我正在录制一段清晰自然的声音样本，用来打造我自己的专属语音助手。」',
-      sampleReadRaw: '今天天气真不错，我正在录制一段清晰自然的声音样本，用来打造我自己的专属语音助手。',
+      sampleReadPrompt: '推荐用平时聊天的自然语气说这段话：「其实我觉得吧，一个好工具最关键的不是功能有多花哨，而是你每天打开它的时候，用起来顺手、稳定，而且越用越省心。」',
+      sampleReadRaw: '其实我觉得吧，一个好工具最关键的不是功能有多花哨，而是你每天打开它的时候，用起来顺手、稳定，而且越用越省心。',
       btnStartRecord: '● 开始录音',
       btnStopRecord: (s) => `■ 停止录音 (${s}s)`,
       cloneUploadTitle: '上传一段音频文件',
@@ -757,6 +854,7 @@
       toastNeedName: '请先给这个声音起个名字',
       toastVoiceSaved: (name) => `声音「${name}」已保存！现在可以直接输入文字朗读了`,
       toastVoiceDeleted: (name) => `已删除声音「${name}」`,
+      confirmDeleteVoice: (name) => `确定要删除克隆声音「${name}」吗？此操作无法撤销。`,
       toastCopied: '已复制 CLI 命令',
       toastSentToClone: '已把这段音频带到「声音克隆」页面，起个名字即可保存',
       toastErr: (m) => `出错了：${m}`,
@@ -773,6 +871,9 @@
       btnCloneNew: 'Clone a Voice',
       grpMyVoices: 'My Cloned Voices',
       grpPresetVoices: 'Built-in Voices',
+      clonedStyleFor: (name) => `Delivery style for "${name}"`,
+      modeUltimate: '🎯 Ultimate Voice Fidelity',
+      modeControllable: '🎛️ Controllable Style Clone',
       defaultVoiceName: 'Default Natural Voice',
       defaultVoiceSub: 'Clean, natural, multilingual',
       stepControls: 'Speed, Pitch & Tone',
@@ -824,10 +925,10 @@
       chunksHeader: (n) => `Will split into ${n} chunk(s):`,
       // Clone Wizard
       cloneStep1: 'Provide 5–15 Seconds of Clear Speech',
-      cloneStep1Tip: 'Quiet room & clear speaking produce the best voice clones',
+      cloneStep1Tip: 'Record close to the mic in a quiet room using your natural conversational pace (avoid stiff slow reading)',
       cloneMicTitle: 'Record with Microphone',
-      sampleReadPrompt: 'Try reading this aloud: "The weather is lovely today, and I am recording a short, clear sample of my voice to create my own personal AI speaker."',
-      sampleReadRaw: 'The weather is lovely today, and I am recording a short, clear sample of my voice to create my own personal AI speaker.',
+      sampleReadPrompt: 'Try speaking this naturally like talking to a friend: "Honestly, the best tools are the ones that just stay out of your way—fast, reliable, and genuinely pleasant to use every single day."',
+      sampleReadRaw: 'Honestly, the best tools are the ones that just stay out of your way—fast, reliable, and genuinely pleasant to use every single day.',
       btnStartRecord: '● Start Recording',
       btnStopRecord: (s) => `■ Stop (${s}s)`,
       cloneUploadTitle: 'Upload an Audio File',
@@ -867,6 +968,7 @@
       toastNeedName: 'Please enter a name for this voice',
       toastVoiceSaved: (name) => `Saved "${name}"! Ready to speak with your cloned voice.`,
       toastVoiceDeleted: (name) => `Deleted "${name}"`,
+      confirmDeleteVoice: (name) => `Delete cloned voice "${name}"? This cannot be undone.`,
       toastCopied: 'Copied CLI command',
       toastSentToClone: 'Clip loaded into Clone a Voice — give it a name to save',
       toastErr: (m) => `Error: ${m}`,
@@ -939,6 +1041,7 @@
     $('textInput').placeholder = t.textPlaceholder;
     if (!state.textTouched) $('textInput').value = t.defaultScript;
     $('customInstructInput').placeholder = t.toneCustomPlaceholder;
+    $('clonedCustomStyleInput').placeholder = t.toneCustomPlaceholder;
     $('optSeed').placeholder = t.seedPlaceholder;
     $('sampleReadScript').textContent = t.sampleReadPrompt;
     $('cloneTranscriptInput').placeholder = t.cloneTranscriptPlaceholder;
@@ -968,9 +1071,30 @@
   document.querySelectorAll('.lang-btn').forEach((b) => b.addEventListener('click', () => applyLanguage(b.dataset.lang)));
   $('btnGoClone').addEventListener('click', () => setView('clone'));
 
-  // ---- Voice Display Helpers ----
+  // ---- Voice Display & Management Helpers ----
   function displayVoiceName(v) {
     return (v.description && v.description.trim()) ? v.description.trim() : v.name;
+  }
+
+  async function deleteVoiceProfile(v) {
+    const t = tr();
+    const label = displayVoiceName(v);
+    if (!window.confirm(t.confirmDeleteVoice(label))) return;
+    try {
+      const r = await fetch(`/v1/voices/${encodeURIComponent(v.name)}`, { method: 'DELETE' });
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+        throw new Error(err.error || `HTTP ${r.status}`);
+      }
+      if (state.selectedVoice.kind === 'saved' && state.selectedVoice.name === v.name) {
+        state.selectedVoice = { kind: 'default' };
+      }
+      showToast(t.toastVoiceDeleted(label));
+      await loadVoices();
+      updateCliMirror();
+    } catch (err) {
+      showToast(t.toastErr(err.message), 'err');
+    }
   }
 
   function renderVoicesInTts() {
@@ -1009,20 +1133,36 @@
         nameEl.textContent = '★ ' + displayVoiceName(v);
         top.appendChild(nameEl);
 
+        const actions = document.createElement('div');
+        actions.className = 'vc-actions';
+
         const audioSlot = v.hasPromptAudio ? 'prompt' : (v.hasRefAudio ? 'ref' : null);
         if (audioSlot) {
           const playBtn = document.createElement('button');
           playBtn.type = 'button';
-          playBtn.className = 'btn sm ghost';
-          playBtn.style.padding = '2px 6px';
+          playBtn.className = 'vc-icon-btn';
           playBtn.textContent = '▶';
           playBtn.title = t.btnPreview;
           playBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             new Audio(`/v1/voices/${encodeURIComponent(v.name)}/audio/${audioSlot}`).play();
           });
-          top.appendChild(playBtn);
+          actions.appendChild(playBtn);
         }
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'vc-icon-btn del';
+        delBtn.textContent = '✕';
+        delBtn.title = t.btnDelete;
+        delBtn.setAttribute('aria-label', `${t.btnDelete} ${displayVoiceName(v)}`);
+        delBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          deleteVoiceProfile(v);
+        });
+        actions.appendChild(delBtn);
+
+        top.appendChild(actions);
 
         const sub = document.createElement('div');
         sub.className = 'vc-sub';
@@ -1078,6 +1218,48 @@
     cta.textContent = '+ ' + t.btnCloneNew;
     cta.addEventListener('click', () => setView('clone'));
     pGrid.appendChild(cta);
+
+    renderClonedStyleBar();
+  }
+
+  function renderClonedStyleBar() {
+    const bar = $('clonedStyleBar');
+    if (state.selectedVoice.kind !== 'saved') {
+      bar.classList.add('hidden');
+      return;
+    }
+    const voice = state.voices.find((v) => v.name === state.selectedVoice.name);
+    if (!voice) {
+      bar.classList.add('hidden');
+      return;
+    }
+    const t = tr();
+    const isZh = state.lang === 'zh-CN';
+    bar.classList.remove('hidden');
+    $('clonedStyleTitle').textContent = t.clonedStyleFor(displayVoiceName(voice));
+
+    const hasCustomStyle = state.selectedTone === 'custom' && $('customInstructInput').value.trim().length > 0;
+    const isStyled = (state.selectedTone !== 'default' && state.selectedTone !== 'custom') || hasCustomStyle;
+    const pill = $('clonedModePill');
+    pill.textContent = isStyled ? t.modeControllable : t.modeUltimate;
+    pill.className = 'mode-pill ' + (isStyled ? 'controllable' : 'ultimate');
+
+    const box = $('clonedStyleChips');
+    box.innerHTML = '';
+    for (const tone of TONES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip' + (state.selectedTone === tone.id ? ' active' : '');
+      btn.textContent = isZh ? tone.zh : tone.en;
+      btn.addEventListener('click', () => selectTone(tone.id));
+      box.appendChild(btn);
+    }
+
+    const showCustom = state.selectedTone === 'custom';
+    $('clonedCustomStyleWrap').classList.toggle('hidden', !showCustom);
+    if ($('clonedCustomStyleInput').value !== $('customInstructInput').value) {
+      $('clonedCustomStyleInput').value = $('customInstructInput').value;
+    }
   }
 
   // ---- Speed & Tone Controls ----
@@ -1132,6 +1314,14 @@
     updateCliMirror();
   });
 
+  function selectTone(toneId) {
+    state.selectedTone = toneId;
+    $('customToneWrap').classList.toggle('hidden', toneId !== 'custom');
+    renderToneChips();
+    renderClonedStyleBar();
+    updateCliMirror();
+  }
+
   function renderToneChips() {
     const isZh = state.lang === 'zh-CN';
     const box = $('toneChips');
@@ -1141,12 +1331,7 @@
       btn.type = 'button';
       btn.className = 'chip' + (state.selectedTone === tone.id ? ' active' : '');
       btn.textContent = isZh ? tone.zh : tone.en;
-      btn.addEventListener('click', () => {
-        state.selectedTone = tone.id;
-        $('customToneWrap').classList.toggle('hidden', tone.id !== 'custom');
-        renderToneChips();
-        updateCliMirror();
-      });
+      btn.addEventListener('click', () => selectTone(tone.id));
       box.appendChild(btn);
     }
     $('customToneWrap').classList.toggle('hidden', state.selectedTone !== 'custom');
@@ -1233,11 +1418,11 @@
     const ctx = canvas.getContext('2d');
     const w = canvas.width, h = canvas.height;
     ctx.clearRect(0, 0, w, h);
-    ctx.strokeStyle = '#20293d';
+    ctx.strokeStyle = '#e5dfd3';
     ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
     if (!samples || !samples.length) return;
 
-    const bars = 160;
+    const bars = 180;
     const step = Math.max(1, Math.floor(samples.length / bars));
     const barW = w / bars;
     const playBar = Math.floor(progress * bars);
@@ -1245,8 +1430,8 @@
       let peak = 0;
       const start = i * step, end = Math.min(samples.length, start + step);
       for (let j = start; j < end; j++) { const a = Math.abs(samples[j]); if (a > peak) peak = a; }
-      const amp = Math.max(3, peak * h * 0.88);
-      ctx.fillStyle = i <= playBar ? '#38bdf8' : '#334155';
+      const amp = Math.max(3, peak * h * 0.86);
+      ctx.fillStyle = i <= playBar ? '#c96442' : '#d6cfc2';
       ctx.fillRect(i * barW + 1, (h - amp) / 2, Math.max(1.5, barW - 2), amp);
     }
   }
@@ -1851,7 +2036,9 @@
       name: slug,
       description: displayName,
       trimSilenceVad: $('optVad').checked,
-      refAudioWavBase64: state.cloneMode === 'quick' ? state.cloneAudio.base64 : null,
+      // For Ultimate Cloning (transcript mode), pass the clip as BOTH reference and continuation
+      // prompt audio per OpenBMB VoxCPM2's recommendation for highest timbre & prosody fidelity.
+      refAudioWavBase64: state.cloneAudio.base64,
       promptAudioWavBase64: state.cloneMode === 'transcript' ? state.cloneAudio.base64 : null,
       promptText: state.cloneMode === 'transcript' ? transcript : null,
     };
@@ -1926,17 +2113,7 @@
       });
       const delBtn = document.createElement('button');
       delBtn.type = 'button'; delBtn.className = 'btn sm danger'; delBtn.textContent = t.btnDelete;
-      delBtn.addEventListener('click', async () => {
-        const r = await fetch(`/v1/voices/${encodeURIComponent(v.name)}`, { method: 'DELETE' });
-        if (r.ok) {
-          if (state.selectedVoice.kind === 'saved' && state.selectedVoice.name === v.name) {
-            state.selectedVoice = { kind: 'default' };
-          }
-          showToast(t.toastVoiceDeleted(displayVoiceName(v)));
-          await loadVoices();
-          updateCliMirror();
-        }
-      });
+      delBtn.addEventListener('click', () => deleteVoiceProfile(v));
       acts.appendChild(useBtn); acts.appendChild(delBtn);
       card.appendChild(title); card.appendChild(meta); card.appendChild(acts);
       grid.appendChild(card);
@@ -2003,7 +2180,17 @@
   bindRange('optStreamPatches', 'valStreamPatches', (v) => v);
 
   $('textInput').addEventListener('input', () => { state.textTouched = true; updateCliMirror(); });
-  ['customInstructInput', 'optSeed', 'optChunkUnits', 'optMaxTokens', 'optVad', 'optAutoChunk', 'optCfgZero']
+  $('customInstructInput').addEventListener('input', () => {
+    $('clonedCustomStyleInput').value = $('customInstructInput').value;
+    renderClonedStyleBar();
+    updateCliMirror();
+  });
+  $('clonedCustomStyleInput').addEventListener('input', () => {
+    $('customInstructInput').value = $('clonedCustomStyleInput').value;
+    renderClonedStyleBar();
+    updateCliMirror();
+  });
+  ['optSeed', 'optChunkUnits', 'optMaxTokens', 'optVad', 'optAutoChunk', 'optCfgZero']
     .forEach((id) => $(id).addEventListener('input', updateCliMirror));
 
   document.addEventListener('keydown', (e) => {
