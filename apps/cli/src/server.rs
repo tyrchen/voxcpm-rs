@@ -19,7 +19,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::Args;
@@ -28,8 +28,9 @@ use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, sync::Notify};
 use tracing::{info, warn};
 use voxcpm_rs_core::{
-    BUILTIN_PRESETS, DEFAULT_MODEL_REPO, DEFAULT_QUEUE_CAPACITY, InferenceEngine, SaveVoiceInput,
-    StreamEvent, SynthesisRequest, VoiceAudioKind, VoiceName, VoicePreset, VoicePrompt, VoiceStore,
+    BUILTIN_PRESETS, ClipId, DEFAULT_MODEL_REPO, DEFAULT_QUEUE_CAPACITY, DatasetName, DatasetStore,
+    InferenceEngine, RecordingStyle, SaveVoiceInput, StreamEvent, SynthesisRequest, VoiceAudioKind,
+    VoiceName, VoicePreset, VoicePrompt, VoiceStore,
     audio::encode_wav_pcm16_bytes,
     expand_model_shorthand,
     text::{chunk_text, normalize_text},
@@ -180,6 +181,7 @@ impl Drop for ActivityGuard {
 struct AppState {
     engine: InferenceEngine,
     voices: Arc<VoiceStore>,
+    datasets: Arc<DatasetStore>,
     activity: Arc<ActivityTracker>,
     shutdown_notify: Arc<Notify>,
     shutdown_token: Arc<String>,
@@ -258,6 +260,41 @@ struct ChunkPreviewPayload {
     text: String,
     #[serde(default = "default_chunk_max_units")]
     chunk_max_units: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateDatasetPayload {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default = "default_true")]
+    seed_default_prompts: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AddClipsPayload {
+    #[serde(default)]
+    style: RecordingStyle,
+    text: String,
+    #[serde(default = "default_true")]
+    auto_split: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdateClipPayload {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    style: Option<RecordingStyle>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UploadClipAudioPayload {
+    audio_wav_base64: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -565,6 +602,223 @@ async fn delete_voice(State(state): State<AppState>, Path(name): Path<String>) -
     }
 }
 
+async fn list_datasets(State(state): State<AppState>) -> Response {
+    let _guard = state.activity.begin_request();
+    let store = Arc::clone(&state.datasets);
+    match tokio::task::spawn_blocking(move || store.list()).await {
+        Ok(Ok(list)) => Json(list).into_response(),
+        Ok(Err(e)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn create_dataset(
+    State(state): State<AppState>,
+    Json(payload): Json<CreateDatasetPayload>,
+) -> Response {
+    let _guard = state.activity.begin_request();
+    let name = match DatasetName::parse(&payload.name) {
+        Ok(n) => n,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let store = Arc::clone(&state.datasets);
+    match tokio::task::spawn_blocking(move || {
+        store.create(name, payload.description, payload.seed_default_prompts)
+    })
+    .await
+    {
+        Ok(Ok(record)) => (StatusCode::CREATED, Json(record)).into_response(),
+        Ok(Err(e)) => error_response(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn get_dataset(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+    let _guard = state.activity.begin_request();
+    let parsed = match DatasetName::parse(&name) {
+        Ok(n) => n,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let store = Arc::clone(&state.datasets);
+    match tokio::task::spawn_blocking(move || store.get(&parsed)).await {
+        Ok(Ok(record)) => Json(record).into_response(),
+        Ok(Err(e)) => error_response(StatusCode::NOT_FOUND, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn delete_dataset(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+    let _guard = state.activity.begin_request();
+    let parsed = match DatasetName::parse(&name) {
+        Ok(n) => n,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let store = Arc::clone(&state.datasets);
+    match tokio::task::spawn_blocking(move || store.delete(&parsed)).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(e)) => error_response(StatusCode::NOT_FOUND, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn add_dataset_clips(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Json(payload): Json<AddClipsPayload>,
+) -> Response {
+    let _guard = state.activity.begin_request();
+    let parsed = match DatasetName::parse(&name) {
+        Ok(n) => n,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let store = Arc::clone(&state.datasets);
+    match tokio::task::spawn_blocking(move || {
+        store.add_clips(&parsed, payload.style, &payload.text, payload.auto_split)
+    })
+    .await
+    {
+        Ok(Ok(added)) => (StatusCode::CREATED, Json(added)).into_response(),
+        Ok(Err(e)) => error_response(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn update_dataset_clip(
+    State(state): State<AppState>,
+    Path((name, clip_id)): Path<(String, String)>,
+    Json(payload): Json<UpdateClipPayload>,
+) -> Response {
+    let _guard = state.activity.begin_request();
+    let ds = match DatasetName::parse(&name) {
+        Ok(n) => n,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let cid = match ClipId::parse(&clip_id) {
+        Ok(id) => id,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let store = Arc::clone(&state.datasets);
+    match tokio::task::spawn_blocking(move || {
+        store.update_clip(&ds, &cid, payload.text, payload.style)
+    })
+    .await
+    {
+        Ok(Ok(clip)) => Json(clip).into_response(),
+        Ok(Err(e)) => error_response(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn delete_dataset_clip(
+    State(state): State<AppState>,
+    Path((name, clip_id)): Path<(String, String)>,
+) -> Response {
+    let _guard = state.activity.begin_request();
+    let ds = match DatasetName::parse(&name) {
+        Ok(n) => n,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let cid = match ClipId::parse(&clip_id) {
+        Ok(id) => id,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let store = Arc::clone(&state.datasets);
+    match tokio::task::spawn_blocking(move || store.delete_clip(&ds, &cid)).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(e)) => error_response(StatusCode::NOT_FOUND, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn get_dataset_clip_audio(
+    State(state): State<AppState>,
+    Path((name, clip_id)): Path<(String, String)>,
+) -> Response {
+    let _guard = state.activity.begin_request();
+    let ds = match DatasetName::parse(&name) {
+        Ok(n) => n,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let cid = match ClipId::parse(&clip_id) {
+        Ok(id) => id,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let store = Arc::clone(&state.datasets);
+    match tokio::task::spawn_blocking(move || store.read_clip_audio(&ds, &cid)).await {
+        Ok(Ok(bytes)) => {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/wav"));
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            (StatusCode::OK, headers, bytes).into_response()
+        }
+        Ok(Err(e)) => error_response(StatusCode::NOT_FOUND, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn save_dataset_clip_audio(
+    State(state): State<AppState>,
+    Path((name, clip_id)): Path<(String, String)>,
+    Json(payload): Json<UploadClipAudioPayload>,
+) -> Response {
+    let _guard = state.activity.begin_request();
+    let ds = match DatasetName::parse(&name) {
+        Ok(n) => n,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let cid = match ClipId::parse(&clip_id) {
+        Ok(id) => id,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let wav_bytes = match decode_optional_base64(Some(&payload.audio_wav_base64), "audioWavBase64")
+    {
+        Ok(Some(b)) => b,
+        Ok(None) => return error_response(StatusCode::BAD_REQUEST, "audioWavBase64 is empty"),
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e),
+    };
+    let store = Arc::clone(&state.datasets);
+    match tokio::task::spawn_blocking(move || store.save_clip_audio(&ds, &cid, &wav_bytes)).await {
+        Ok(Ok(clip)) => Json(clip).into_response(),
+        Ok(Err(e)) => error_response(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn clear_dataset_clip_audio(
+    State(state): State<AppState>,
+    Path((name, clip_id)): Path<(String, String)>,
+) -> Response {
+    let _guard = state.activity.begin_request();
+    let ds = match DatasetName::parse(&name) {
+        Ok(n) => n,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let cid = match ClipId::parse(&clip_id) {
+        Ok(id) => id,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let store = Arc::clone(&state.datasets);
+    match tokio::task::spawn_blocking(move || store.clear_clip_audio(&ds, &cid)).await {
+        Ok(Ok(clip)) => Json(clip).into_response(),
+        Ok(Err(e)) => error_response(StatusCode::NOT_FOUND, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn export_dataset(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+    let _guard = state.activity.begin_request();
+    let ds = match DatasetName::parse(&name) {
+        Ok(n) => n,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let store = Arc::clone(&state.datasets);
+    match tokio::task::spawn_blocking(move || store.export_voxcpm2(&ds)).await {
+        Ok(Ok(summary)) => Json(summary).into_response(),
+        Ok(Err(e)) => error_response(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 async fn synthesize_wav(
     State(state): State<AppState>,
     Json(payload): Json<TtsPayload>,
@@ -757,12 +1011,20 @@ pub async fn run(voices_dir: Option<PathBuf>, args: ServeArgs) -> Result<()> {
         VoiceStore::open(&voices_dir)
             .with_context(|| format!("failed to open voice store {}", voices_dir.display()))?,
     );
+    let datasets_dir = std::env::var_os("VOXCPM_DATASETS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(DatasetStore::default_dir);
+    let datasets = Arc::new(
+        DatasetStore::open(&datasets_dir)
+            .with_context(|| format!("failed to open dataset store {}", datasets_dir.display()))?,
+    );
 
     info!(
         version = env!("CARGO_PKG_VERSION"),
         mode,
         model = %model_spec,
         voices_dir = %voices.root().display(),
+        datasets_dir = %datasets.root().display(),
         bind = %args.bind,
         idle_timeout = %idle_timeout.map_or_else(|| "off".into(), |d| format_duration_secs(d.as_secs())),
         "starting voxcpm server"
@@ -779,6 +1041,7 @@ pub async fn run(voices_dir: Option<PathBuf>, args: ServeArgs) -> Result<()> {
     let state = AppState {
         engine: handle.engine(),
         voices,
+        datasets,
         activity: Arc::clone(&activity),
         shutdown_notify: Arc::clone(&shutdown_notify),
         shutdown_token: Arc::clone(&shutdown_token),
@@ -795,6 +1058,23 @@ pub async fn run(voices_dir: Option<PathBuf>, args: ServeArgs) -> Result<()> {
         .route("/v1/voices", get(list_voices).post(save_voice))
         .route("/v1/voices/{name}", get(get_voice).delete(delete_voice))
         .route("/v1/voices/{name}/audio/{kind}", get(get_voice_audio))
+        .route("/v1/datasets", get(list_datasets).post(create_dataset))
+        .route(
+            "/v1/datasets/{name}",
+            get(get_dataset).delete(delete_dataset),
+        )
+        .route("/v1/datasets/{name}/clips", post(add_dataset_clips))
+        .route(
+            "/v1/datasets/{name}/clips/{clip_id}",
+            put(update_dataset_clip).delete(delete_dataset_clip),
+        )
+        .route(
+            "/v1/datasets/{name}/clips/{clip_id}/audio",
+            get(get_dataset_clip_audio)
+                .post(save_dataset_clip_audio)
+                .delete(clear_dataset_clip_audio),
+        )
+        .route("/v1/datasets/{name}/export", post(export_dataset))
         .route("/v1/tts", post(synthesize_wav))
         .route("/v1/tts/stream", post(synthesize_stream))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))

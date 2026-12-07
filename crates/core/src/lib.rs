@@ -11,6 +11,7 @@
 
 pub mod audio;
 pub mod config;
+pub mod datasets;
 pub mod error;
 pub mod hub;
 pub mod model;
@@ -21,6 +22,10 @@ pub mod voices;
 pub mod worker;
 
 pub use config::VoxCpmConfig;
+pub use datasets::{
+    ClipAudioMetrics, ClipId, ClipQuality, DEFAULT_TRAINING_PROMPTS, DatasetClip,
+    DatasetExportSummary, DatasetName, DatasetRecord, DatasetStore, DatasetSummary, RecordingStyle,
+};
 pub use error::{Result, VoxCpmError};
 pub use hub::{
     DEFAULT_MODEL_REPO, ResolvedModelFiles, expand_model_shorthand, resolve_model_files,

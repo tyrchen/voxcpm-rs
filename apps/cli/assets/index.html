@@ -238,12 +238,13 @@
   input[type="range"] { width: 100%; accent-color: var(--accent); margin-top: 10px; cursor: pointer; }
 
   /* Textarea & Inputs */
-  textarea, input[type="text"], input[type="number"] {
+  textarea, input[type="text"], input[type="number"], select {
     width: 100%; background: var(--bg); border: 1px solid var(--border);
     border-radius: 10px; padding: 12px 14px; color: var(--text);
     outline: none; transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
   }
-  textarea:focus, input:focus {
+  select { width: auto; padding: 8px 12px; font-size: 14px; cursor: pointer; }
+  textarea:focus, input:focus, select:focus {
     background: var(--surface); border-color: var(--accent);
     box-shadow: 0 0 0 3px rgba(201, 100, 66, 0.12);
   }
@@ -400,6 +401,152 @@
   .toast.ok { border-color: var(--ok); background: var(--ok-bg); color: var(--ok); }
   .toast.err { border-color: var(--danger); background: var(--danger-bg); color: var(--danger); }
   .hidden { display: none !important; }
+
+  /* ==================== RECORDING STUDIO TAB ==================== */
+  .studio-toolbar { display: flex; flex-direction: column; gap: 14px; }
+  .studio-progress-wrap { display: flex; flex-direction: column; gap: 7px; }
+  .studio-progress-bar {
+    height: 8px; width: 100%; background: var(--surface-2); border-radius: 999px;
+    overflow: hidden; border: 1px solid var(--border);
+  }
+  .studio-progress-fill {
+    height: 100%; width: 0%; background: var(--accent);
+    border-radius: 999px; transition: width 0.25s ease;
+  }
+  .studio-progress-fill.complete { background: var(--ok); }
+  .studio-stats-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--muted);
+  }
+  .studio-grid {
+    display: grid; grid-template-columns: minmax(330px, 430px) minmax(0, 1fr);
+    gap: 18px; align-items: start;
+  }
+  @media (max-width: 1040px) { .studio-grid { grid-template-columns: 1fr; } }
+
+  .studio-list {
+    display: flex; flex-direction: column; gap: 6px;
+    max-height: 620px; overflow-y: auto; padding-right: 4px; margin-top: 12px;
+  }
+  .clip-item {
+    width: 100%; text-align: left; background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px 12px; cursor: pointer;
+    display: flex; flex-direction: column; gap: 5px; transition: all 0.14s;
+  }
+  .clip-item:hover { border-color: var(--border-hi); background: var(--surface-2); }
+  .clip-item.active {
+    border-color: var(--accent); background: var(--accent-bg);
+    box-shadow: 0 0 0 1px var(--accent-border);
+  }
+  .clip-item-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px;
+  }
+  .clip-item-left { display: inline-flex; align-items: center; gap: 6px; }
+  .clip-status-dot {
+    width: 18px; height: 18px; border-radius: 50%; display: inline-grid; place-items: center;
+    font-size: 11px; font-weight: 700; flex-shrink: 0;
+  }
+  .clip-status-dot.todo { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border-hi); }
+  .clip-status-dot.good { background: var(--ok-bg); color: var(--ok); border: 1px solid rgba(45, 122, 86, 0.35); }
+  .clip-status-dot.warn { background: var(--amber-bg); color: var(--amber); border: 1px solid rgba(156, 99, 34, 0.35); }
+  .clip-idx { font-family: var(--mono); font-weight: 700; color: var(--muted); }
+  .style-tag {
+    font-size: 11px; font-weight: 650; padding: 2px 8px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+  }
+  .style-tag.natural { background: #f3f1ec; color: #565047; }
+  .style-tag.podcast { background: #edf4f7; color: #2b5f75; border-color: rgba(43, 95, 117, 0.22); }
+  .style-tag.energetic { background: var(--accent-bg); color: var(--accent); border-color: var(--accent-border); }
+  .style-tag.calm { background: var(--ok-bg); color: var(--ok); border-color: rgba(45, 122, 86, 0.25); }
+  .clip-snippet {
+    font-size: 13.5px; color: var(--text); line-height: 1.45;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+
+  .booth-card { position: sticky; top: 18px; }
+  .coaching-tip {
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px 14px; font-size: 13px; color: #4f4a42;
+    margin-bottom: 14px; line-height: 1.5;
+  }
+  .teleprompter {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 13px; padding: 26px 28px; margin-bottom: 18px;
+    font-family: var(--serif); font-size: clamp(20px, 2vw, 24px);
+    line-height: 1.75; color: var(--text); letter-spacing: 0.01em;
+    min-height: 132px; display: flex; align-items: center;
+  }
+  .record-deck {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .record-deck-top {
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  }
+  .btn.record-big {
+    padding: 12px 26px; font-size: 15.5px; border-radius: 12px; min-width: 220px;
+  }
+  .studio-vu-wrap {
+    flex: 1 1 180px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .studio-vu-head {
+    display: flex; justify-content: space-between; font-size: 12px;
+    font-family: var(--mono); color: var(--muted);
+  }
+  .studio-vu-bar {
+    height: 10px; width: 100%; background: var(--surface-3); border-radius: 999px; overflow: hidden;
+  }
+  .studio-vu-fill {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, var(--ok) 0%, #d98c2b 72%, var(--danger) 95%);
+    transition: width 0.04s linear;
+  }
+  .review-panel {
+    margin-top: 14px; border-radius: 12px; padding: 14px 16px;
+    border: 1px solid var(--border); background: var(--bg);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .review-panel.good { border-color: rgba(45, 122, 86, 0.35); background: var(--ok-bg); }
+  .review-panel.warn { border-color: rgba(156, 99, 34, 0.38); background: var(--amber-bg); }
+  .review-panel.bad { border-color: rgba(185, 59, 47, 0.38); background: var(--danger-bg); }
+  .quality-pill {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700;
+  }
+  .quality-pill.good { color: var(--ok); }
+  .quality-pill.warn { color: var(--amber); }
+  .quality-pill.bad { color: var(--danger); }
+  .export-banner {
+    background: var(--ok-bg); border: 1px solid rgba(45, 122, 86, 0.35);
+    border-radius: 11px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .inline-panel {
+    background: var(--bg); border: 1px solid var(--border-hi);
+    border-radius: 11px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .studio-empty {
+    text-align: center; padding: 42px 24px; display: flex; flex-direction: column;
+    align-items: center; gap: 14px; max-width: 680px; margin: 0 auto;
+  }
+  .studio-empty h2 { font-family: var(--serif); margin: 0; font-size: 23px; }
+  .studio-steps-mini {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px;
+    width: 100%; text-align: left; margin: 6px 0;
+  }
+  @media (max-width: 720px) { .studio-steps-mini { grid-template-columns: 1fr; } }
+  .studio-step-box {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+    font-size: 13px; color: var(--muted);
+  }
+  .studio-step-box strong { display: block; color: var(--text); margin-bottom: 4px; font-size: 13.5px; }
+  .kbd-hint {
+    margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+    font-size: 12px; color: var(--muted);
+  }
+  kbd {
+    display: inline-block; padding: 1px 6px; font-family: var(--mono); font-size: 11px;
+    background: var(--surface-2); border: 1px solid var(--border-hi); border-radius: 5px; color: var(--text);
+  }
 </style>
 </head>
 <body>
@@ -426,6 +573,11 @@
         <span>&#129516;</span>
         <span data-i18n="navClone"></span>
         <span class="badge-count hidden" id="navVoiceCount">0</span>
+      </button>
+      <button type="button" class="nav-tab" data-view="studio">
+        <span>&#127897;&#65039;</span>
+        <span data-i18n="navStudio"></span>
+        <span class="badge-count hidden" id="navStudioProgress">0/0</span>
       </button>
     </nav>
 
@@ -714,6 +866,214 @@
       <div class="saved-grid" id="savedLibraryGrid"></div>
     </section>
   </main>
+
+  <!-- ==================== VIEW 3: LORA RECORDING STUDIO ==================== -->
+  <main id="viewStudio" class="hidden">
+    <!-- Top Dataset Selector & Progress Toolbar -->
+    <section class="card studio-toolbar">
+      <div class="row" style="justify-content: space-between;">
+        <div class="row">
+          <select id="studioDatasetSelect" class="hidden" aria-label="Dataset"></select>
+          <button type="button" class="btn sm amber" id="btnStudioNewToggle">&#43; <span data-i18n="studioBtnNew"></span></button>
+          <button type="button" class="btn sm danger hidden" id="btnStudioDeleteDataset" data-i18n="studioBtnDeleteDs"></button>
+        </div>
+        <div class="row">
+          <button type="button" class="btn primary hidden" id="btnStudioExport" data-i18n="studioBtnExport"></button>
+        </div>
+      </div>
+
+      <!-- Inline Create Dataset Form -->
+      <div id="studioNewDatasetForm" class="inline-panel hidden">
+        <div class="row">
+          <div class="grow">
+            <label for="studioNewName" data-i18n="studioNewNameLabel"></label>
+            <input id="studioNewName" type="text" />
+          </div>
+          <div style="align-self: flex-end;" class="row">
+            <button type="button" class="btn primary" id="btnStudioCreateSubmit" data-i18n="studioBtnCreate"></button>
+            <button type="button" class="btn ghost" id="btnStudioCreateCancel" data-i18n="btnCancel"></button>
+          </div>
+        </div>
+        <label class="check-row">
+          <input type="checkbox" id="studioSeedPrompts" checked />
+          <span data-i18n="studioSeedLabel"></span>
+        </label>
+      </div>
+
+      <!-- Progress Bar & Stats -->
+      <div id="studioProgressWrap" class="studio-progress-wrap hidden">
+        <div class="studio-progress-bar">
+          <div class="studio-progress-fill" id="studioProgressFill"></div>
+        </div>
+        <div class="studio-stats-row">
+          <strong id="studioProgressText" style="color: var(--text);"></strong>
+          <span id="studioStyleBreakdown"></span>
+        </div>
+      </div>
+
+      <!-- Export Result Banner -->
+      <div id="studioExportBanner" class="export-banner hidden">
+        <div class="row" style="justify-content: space-between;">
+          <strong id="studioExportTitle" style="color: var(--ok);"></strong>
+          <button type="button" class="btn sm" id="btnStudioCopyExportPath" data-i18n="studioBtnCopyPath"></button>
+        </div>
+        <div class="cli-box" id="studioExportPathBox" style="margin-top: 0;"></div>
+        <div class="muted" id="studioExportHint"></div>
+      </div>
+    </section>
+
+    <!-- Empty Welcome State (when no datasets exist) -->
+    <section id="studioEmptyState" class="card hidden">
+      <div class="studio-empty">
+        <div style="font-size: 36px;">&#127897;&#65039;</div>
+        <h2 data-i18n="studioEmptyTitle"></h2>
+        <div class="muted" data-i18n="studioEmptyDesc"></div>
+        <div class="studio-steps-mini">
+          <div class="studio-step-box">
+            <strong data-i18n="studioStep1Title"></strong>
+            <span data-i18n="studioStep1Desc"></span>
+          </div>
+          <div class="studio-step-box">
+            <strong data-i18n="studioStep2Title"></strong>
+            <span data-i18n="studioStep2Desc"></span>
+          </div>
+          <div class="studio-step-box">
+            <strong data-i18n="studioStep3Title"></strong>
+            <span data-i18n="studioStep3Desc"></span>
+          </div>
+        </div>
+        <button type="button" class="btn primary" id="btnStudioQuickStart" data-i18n="studioBtnQuickStart"></button>
+      </div>
+    </section>
+
+    <!-- Main 2-Column Studio Body -->
+    <div id="studioBody" class="studio-grid hidden">
+      <!-- Left: Script Clips List -->
+      <section class="card" style="margin-bottom: 0;">
+        <div class="section-head">
+          <h2 class="section-title" data-i18n="studioListTitle"></h2>
+          <button type="button" class="btn sm amber" id="btnStudioAddToggle">&#43; <span data-i18n="studioBtnAddClips"></span></button>
+        </div>
+
+        <!-- Inline Add Custom Text Drawer -->
+        <div id="studioAddClipsForm" class="inline-panel hidden" style="margin-bottom: 12px;">
+          <div class="row" style="justify-content: space-between;">
+            <label for="studioAddStyle" style="margin: 0;" data-i18n="studioStyleLabel"></label>
+            <select id="studioAddStyle">
+              <option value="natural"></option>
+              <option value="podcast"></option>
+              <option value="energetic"></option>
+              <option value="calm"></option>
+            </select>
+          </div>
+          <textarea id="studioAddText" style="min-height: 92px;"></textarea>
+          <div class="row" style="justify-content: space-between;">
+            <label class="check-row">
+              <input type="checkbox" id="studioAddAutoSplit" checked />
+              <span data-i18n="studioAutoSplitLabel"></span>
+            </label>
+            <div class="row">
+              <button type="button" class="btn sm ghost" id="btnStudioAddCancel" data-i18n="btnCancel"></button>
+              <button type="button" class="btn sm primary" id="btnStudioAddSubmit" data-i18n="studioBtnAddSubmit"></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Style & Status Filter Chips -->
+        <div class="pill-row" id="studioStyleFilter" style="margin-bottom: 8px;"></div>
+        <div class="pill-row" id="studioStatusFilter"></div>
+
+        <div class="studio-list" id="studioClipList"></div>
+      </section>
+
+      <!-- Right: Calm Teleprompter Recording Booth -->
+      <section class="card booth-card" style="margin-bottom: 0;">
+        <div class="section-head">
+          <div class="row">
+            <span class="clip-idx" id="studioBoothCounter" style="font-size: 14px;"></span>
+            <select id="studioClipStyleSelect" aria-label="Clip Style">
+              <option value="natural"></option>
+              <option value="podcast"></option>
+              <option value="energetic"></option>
+              <option value="calm"></option>
+            </select>
+          </div>
+          <div class="row">
+            <button type="button" class="btn sm ghost" id="btnStudioEditText" data-i18n="studioBtnEditText"></button>
+            <button type="button" class="btn sm danger" id="btnStudioDeleteClip" data-i18n="studioBtnDeleteClip"></button>
+          </div>
+        </div>
+
+        <div class="coaching-tip" id="studioCoachingTip"></div>
+
+        <!-- Teleprompter Display -->
+        <div class="teleprompter" id="studioPromptDisplay"></div>
+
+        <!-- Inline Edit Prompt Box -->
+        <div id="studioEditWrap" class="hidden" style="margin-bottom: 18px;">
+          <textarea id="studioEditInput" style="min-height: 110px; font-size: 16px; line-height: 1.6;"></textarea>
+          <div class="row" style="justify-content: flex-end; margin-top: 8px;">
+            <button type="button" class="btn sm ghost" id="btnStudioEditCancel" data-i18n="btnCancel"></button>
+            <button type="button" class="btn sm primary" id="btnStudioEditSave" data-i18n="studioBtnSaveText"></button>
+          </div>
+        </div>
+
+        <!-- Recording Controls Deck -->
+        <div class="record-deck">
+          <div class="record-deck-top">
+            <button type="button" class="btn primary record-big" id="btnStudioRecord"></button>
+            <div class="studio-vu-wrap">
+              <div class="studio-vu-head">
+                <span id="studioVuStatus"></span>
+                <span id="studioRecTimer">0.0s</span>
+              </div>
+              <div class="studio-vu-bar">
+                <div class="studio-vu-fill" id="studioVuFill"></div>
+              </div>
+            </div>
+          </div>
+          <div class="muted" id="studioMicAdvice"></div>
+        </div>
+
+        <!-- Recorded Audio Review & Quality Check Panel -->
+        <div id="studioReviewBox" class="review-panel hidden">
+          <div class="row" style="justify-content: space-between;">
+            <span class="quality-pill" id="studioQualityBadge"></span>
+            <span class="muted" id="studioQualityMetrics" style="font-family: var(--mono); font-size: 12px;"></span>
+          </div>
+          <audio id="studioClipAudio" controls></audio>
+          <div class="row" style="justify-content: space-between;">
+            <button type="button" class="btn sm amber" id="btnStudioRerecord" data-i18n="studioBtnRerecord"></button>
+            <button type="button" class="btn sm ghost" id="btnStudioClearAudio" data-i18n="studioBtnClearAudio"></button>
+          </div>
+        </div>
+
+        <!-- Navigation & Flow Controls -->
+        <div class="row" style="justify-content: space-between; margin-top: 18px;">
+          <div class="row">
+            <button type="button" class="btn" id="btnStudioPrev" data-i18n="studioBtnPrev"></button>
+            <button type="button" class="btn amber" id="btnStudioNextTodo" data-i18n="studioBtnNextTodo"></button>
+            <button type="button" class="btn" id="btnStudioNext" data-i18n="studioBtnNext"></button>
+          </div>
+          <div class="row">
+            <label class="check-row">
+              <input type="checkbox" id="optStudioAutoPlay" checked />
+              <span data-i18n="studioAutoPlay"></span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="optStudioAutoAdvance" />
+              <span data-i18n="studioAutoAdvance"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="kbd-hint">
+          <span id="studioKbdHint"></span>
+          <span id="studioStoragePath" style="font-family: var(--mono);"></span>
+        </div>
+      </section>
+    </div>
+  </main>
 </div>
 
 <div class="toast" id="toast"></div>
@@ -752,6 +1112,7 @@
       offline: '服务未连接',
       navTts: '文字转语音',
       navClone: '声音克隆',
+      navStudio: '训练录音棚',
       navDocs: 'API / 文档',
       stepVoice: '选择声音',
       btnCloneNew: '克隆新声音',
@@ -858,6 +1219,90 @@
       toastCopied: '已复制 CLI 命令',
       toastSentToClone: '已把这段音频带到「声音克隆」页面，起个名字即可保存',
       toastErr: (m) => `出错了：${m}`,
+      btnCancel: '取消',
+      // Recording Studio
+      studioBtnNew: '新建录音集',
+      studioBtnDeleteDs: '删除录音集',
+      studioBtnExport: '📦 导出 LoRA 训练集',
+      studioNewNameLabel: '录音集名称（例如：我的声音 LoRA、tyr-lora-v1）',
+      studioNewNamePlaceholder: '例如：我的声音 LoRA',
+      studioBtnCreate: '✨ 创建录音集',
+      studioSeedLabel: '预装 70 句中英多风格推荐脚本（约 10–13 分钟：20日常 + 20播客 + 15活力 + 15温柔）',
+      studioBtnCopyPath: '复制导出路径',
+      studioEmptyTitle: '一句一句轻松录，打造专属 LoRA 声音模型',
+      studioEmptyDesc: '不必一口气录十几分钟长音频——按提词卡一小节一小节录制，说错了直接重录这一句，进度自动实时保存在本机，随时关闭下次继续。',
+      studioStep1Title: '1. 逐句提词录制',
+      studioStep1Desc: '每句 6–12 秒，按空格开始/停止，覆盖日常、播客、活力、温柔 4 种语态。',
+      studioStep2Title: '2. 实时音质体检',
+      studioStep2Desc: '录完立刻回放并检测音量、爆音与时长，不满意点一下直接覆盖重录。',
+      studioStep3Title: '3. 一键导出训练集',
+      studioStep3Desc: '自动输出 16 kHz 去噪裁切干声 + train.jsonl / val.jsonl，直接可训 VoxCPM2 LoRA。',
+      studioBtnQuickStart: '🎙️ 一键创建「我的声音训练集」（预装 70 句脚本）',
+      studioListTitle: '录制脚本',
+      studioBtnAddClips: '添加文稿',
+      studioStyleLabel: '这批句子的风格标签',
+      studioAddTextPlaceholder: '粘贴文章、讲稿或任何你想录的话，系统会自动按标点拆成 6–12 秒的短句...',
+      studioAutoSplitLabel: '自动按标点拆分为短句',
+      studioBtnAddSubmit: '添加到脚本',
+      studioBtnEditText: '✏️ 修改文案',
+      studioBtnSaveText: '保存文案',
+      studioBtnDeleteClip: '删除此句',
+      studioBtnRecStart: '● 开始录制（空格）',
+      studioBtnRecStop: (s) => `■ 停止并保存（${s}s）`,
+      studioVuIdle: '麦克风待机',
+      studioVuLive: '正在录制',
+      studioVuClip: '⚠️ 电平偏高，稍远离麦',
+      studioMicAdvice: '💡 保持 macOS 麦克风「标准」模式（关闭语音隔离），不要用蓝牙耳机麦；距麦 15–20cm，说完停顿半秒再按空格结束。',
+      studioBtnRerecord: '🔁 重录这一句',
+      studioBtnClearAudio: '清除这段录音',
+      studioBtnPrev: '← 上一句',
+      studioBtnNextTodo: '跳到下一句未录 →',
+      studioBtnNext: '下一句 →',
+      studioAutoPlay: '录完自动回放',
+      studioAutoAdvance: '录完自动跳下一句',
+      studioKbdHint: '快捷键：空格 开始/停止录音 · ←/→ 上一句/下一句 · R 回放当前录音',
+      studioFilterAll: '全部',
+      studioStatusAll: '全部状态',
+      studioStatusTodo: '未录',
+      studioStatusDone: '已录',
+      studioStatusWarn: '需检查',
+      studioListEmpty: '当前筛选条件下没有句子。',
+      studioBoothEmpty: '请选择左侧的一句脚本，或点击「+ 添加文稿」新增句子。',
+      studioStyleNames: {
+        natural: '日常自然',
+        podcast: '科技播客',
+        energetic: '活力解说',
+        calm: '温柔舒缓',
+      },
+      studioStyleTips: {
+        natural: '🎯 日常自然（核心基准声纹）：像和朋友面对面聊天一样松弛自然地说，正常语速，不要刻意端着播音腔。',
+        podcast: '🎧 科技播客：语气沉稳从容、咬字清晰，像录深度技术播客，中英文词汇自然过渡不生硬。',
+        energetic: '⚡ 活力解说：声音更明亮、语调更有起伏和重音，语速略微轻快，像拍视频讲解亮点。',
+        calm: '🌙 温柔舒缓：音量稍轻、节奏放慢、声线温暖柔和，带一点讲睡前故事的安抚感。',
+      },
+      studioQualityLabels: {
+        good: '✓ 音质清晰，达到训练标准',
+        clipping: '⚠️ 检测到爆音削波 — 建议稍微远离麦克风重录这一句',
+        too_quiet: '⚠️ 音量偏小 — 建议靠近麦克风或提高输入增益后重录',
+        too_short: '⚠️ 时长过短 (< 1.5s) — 建议重录完整句子',
+        too_long: '⚠️ 时长偏长 (> 18s) — 建议语速稍自然一些或拆成两句',
+      },
+      studioProgress: (done, total, durStr) => `已录 ${done} / ${total} 句 · 累计 ${durStr}（推荐录满 10–15 分钟，约 60–80 句效果最佳）`,
+      studioExportTitle: (n, durStr) => `✓ LoRA 训练集已导出！共 ${n} 条干净音频（${durStr}）`,
+      studioExportHint: (trN, valN) => `已完成 16 kHz 重采样、直流/75Hz 低频清理与句尾静音裁切（≤200ms）：train.jsonl（${trN} 条）+ val.jsonl（${valN} 条）。将该文件夹打包即可用于 OpenBMB VoxCPM2 LoRA 训练。`,
+      studioToastCreated: (name) => `已创建录音集「${name}」，可以按空格开始录第 1 句！`,
+      studioToastSavedClip: (idx, qOk) => qOk ? `第 ${idx} 句已保存 ✓` : `第 ${idx} 句已保存（建议查看上方音质提示）`,
+      studioToastExported: (n) => `已成功导出 ${n} 条标准 VoxCPM2 LoRA 训练样本！`,
+      studioToastCopiedPath: '已复制导出目录路径',
+      studioToastAddedClips: (n) => `已添加 ${n} 句到录制脚本`,
+      studioToastUpdatedClip: '已更新该句文案',
+      studioToastClearedClip: '已清除该句录音',
+      studioToastDeletedDs: (name) => `已删除录音集「${name}」`,
+      studioConfirmDeleteDs: (name) => `确定要删除整个录音集「${name}」及其所有已录音频吗？此操作无法撤销。`,
+      studioConfirmDeleteClip: '确定要删除这一句脚本及对应录音吗？',
+      studioNeedDatasetName: '请先输入录音集名称',
+      studioNeedClipText: '请先输入要添加的文案内容',
+      studioAllDone: '🎉 本录音集所有句子都已录完！可以点击右上角「导出 LoRA 训练集」了。',
     },
     en: {
       pageTitle: 'VoxCPM2 — Local AI Speech & Voice Cloning',
@@ -866,6 +1311,7 @@
       offline: 'Server Offline',
       navTts: 'Text to Speech',
       navClone: 'Clone a Voice',
+      navStudio: 'Recording Studio',
       navDocs: 'API / Docs',
       stepVoice: 'Choose a Voice',
       btnCloneNew: 'Clone a Voice',
@@ -972,6 +1418,90 @@
       toastCopied: 'Copied CLI command',
       toastSentToClone: 'Clip loaded into Clone a Voice — give it a name to save',
       toastErr: (m) => `Error: ${m}`,
+      btnCancel: 'Cancel',
+      // Recording Studio
+      studioBtnNew: 'New Dataset',
+      studioBtnDeleteDs: 'Delete Dataset',
+      studioBtnExport: '📦 Export LoRA Dataset',
+      studioNewNameLabel: 'Dataset Name (e.g. my-voice-lora)',
+      studioNewNamePlaceholder: 'e.g. my-voice-lora',
+      studioBtnCreate: '✨ Create Dataset',
+      studioSeedLabel: 'Pre-fill 70 curated bilingual prompts (~10–13 min: 20 natural, 20 podcast, 15 energetic, 15 calm)',
+      studioBtnCopyPath: 'Copy Path',
+      studioEmptyTitle: 'Record Clip-by-Clip for Your Custom LoRA Voice',
+      studioEmptyDesc: 'No need for long continuous takes — record one 6–12s prompt at a time, instantly re-record any slip, and resume anytime with automatic local saving.',
+      studioStep1Title: '1. Guided Short Clips',
+      studioStep1Desc: 'Press Space to start/stop each 6–12s clip across Natural, Podcast, Energetic, and Calm styles.',
+      studioStep2Title: '2. Instant Quality Check',
+      studioStep2Desc: 'Automatic clipping, loudness, and duration checks right after each clip with one-click re-record.',
+      studioStep3Title: '3. One-Click LoRA Export',
+      studioStep3Desc: 'Exports cleaned 16 kHz trimmed WAVs + train.jsonl / val.jsonl ready for OpenBMB VoxCPM2 LoRA.',
+      studioBtnQuickStart: '🎙️ Quick-Start "my-voice-lora" (70 Starter Prompts)',
+      studioListTitle: 'Recording Script',
+      studioBtnAddClips: 'Add Script',
+      studioStyleLabel: 'Style Tag for New Clips',
+      studioAddTextPlaceholder: 'Paste any article, notes, or custom lines — auto-split into 6–12s recording clips...',
+      studioAutoSplitLabel: 'Auto-split into short clips on punctuation',
+      studioBtnAddSubmit: 'Add Clips',
+      studioBtnEditText: '✏️ Edit Line',
+      studioBtnSaveText: 'Save Line',
+      studioBtnDeleteClip: 'Delete Clip',
+      studioBtnRecStart: '● Record Clip (Space)',
+      studioBtnRecStop: (s) => `■ Stop & Save (${s}s)`,
+      studioVuIdle: 'Mic Standby',
+      studioVuLive: 'Recording',
+      studioVuClip: '⚠️ Input hot — step back slightly',
+      studioMicAdvice: '💡 Keep macOS Mic Mode on Standard (Voice Isolation off), avoid Bluetooth headset mics, stay 15–20cm from mic, and pause 0.5s before stopping.',
+      studioBtnRerecord: '🔁 Re-record This Clip',
+      studioBtnClearAudio: 'Clear Audio',
+      studioBtnPrev: '← Previous',
+      studioBtnNextTodo: 'Next Unrecorded →',
+      studioBtnNext: 'Next →',
+      studioAutoPlay: 'Auto-replay after recording',
+      studioAutoAdvance: 'Auto-advance on good take',
+      studioKbdHint: 'Shortcuts: Space record/stop · ←/→ prev/next · R replay',
+      studioFilterAll: 'All',
+      studioStatusAll: 'All',
+      studioStatusTodo: 'Unrecorded',
+      studioStatusDone: 'Recorded',
+      studioStatusWarn: 'Needs Check',
+      studioListEmpty: 'No clips match the current filter.',
+      studioBoothEmpty: 'Select a clip on the left or click "+ Add Script" to add lines.',
+      studioStyleNames: {
+        natural: 'Natural',
+        podcast: 'Tech Podcast',
+        energetic: 'Energetic',
+        calm: 'Calm / Story',
+      },
+      studioStyleTips: {
+        natural: '🎯 Natural Baseline: Speak relaxed like chatting with a friend at your normal everyday pace.',
+        podcast: '🎧 Tech Podcast: Warm, steady, articulate studio delivery with smooth bilingual transitions.',
+        energetic: '⚡ Energetic Creator: Brighter tone, lively emphasis on key words, slightly upbeat cadence.',
+        calm: '🌙 Calm / Bedtime: Softer volume, slower unhurried rhythm, gentle soothing warmth.',
+      },
+      studioQualityLabels: {
+        good: '✓ Clean take — ready for LoRA training',
+        clipping: '⚠️ Digital clipping detected — move slightly back and re-record',
+        too_quiet: '⚠️ Too quiet (< -26 dBFS) — move closer to mic and re-record',
+        too_short: '⚠️ Too short (< 1.5s) — please re-record the full line',
+        too_long: '⚠️ Long take (> 18s) — consider speaking slightly brisker or splitting',
+      },
+      studioProgress: (done, total, durStr) => `${done} / ${total} clips recorded · ${durStr} total (target 10–15 min / 60–80 clips)`,
+      studioExportTitle: (n, durStr) => `✓ Exported ${n} clean LoRA clips (${durStr})`,
+      studioExportHint: (trN, valN) => `Resampled to 16 kHz, DC/75Hz cleaned, trailing silence trimmed (≤200ms): train.jsonl (${trN}) + val.jsonl (${valN}).`,
+      studioToastCreated: (name) => `Created dataset "${name}" — press Space to record clip #1!`,
+      studioToastSavedClip: (idx, qOk) => qOk ? `Clip #${idx} saved ✓` : `Clip #${idx} saved (check quality warning above)`,
+      studioToastExported: (n) => `Exported ${n} clips ready for VoxCPM2 LoRA training!`,
+      studioToastCopiedPath: 'Copied export directory path',
+      studioToastAddedClips: (n) => `Added ${n} clip(s) to script`,
+      studioToastUpdatedClip: 'Updated clip text',
+      studioToastClearedClip: 'Cleared clip recording',
+      studioToastDeletedDs: (name) => `Deleted dataset "${name}"`,
+      studioConfirmDeleteDs: (name) => `Delete dataset "${name}" and all recorded audio? This cannot be undone.`,
+      studioConfirmDeleteClip: 'Delete this clip and its audio?',
+      studioNeedDatasetName: 'Please enter a dataset name',
+      studioNeedClipText: 'Please enter text to add',
+      studioAllDone: '🎉 All clips in this dataset are recorded! Click "Export LoRA Dataset" above.',
     },
   };
 
@@ -983,7 +1513,7 @@
 
   const state = {
     lang: detectLang(),
-    view: 'tts', // 'tts' | 'clone'
+    view: 'tts', // 'tts' | 'clone' | 'studio'
     online: false,
     modelName: '',
     sampleRate: 48000,
@@ -1001,6 +1531,20 @@
     cloneAudio: null, // { base64, duration, name, url }
     cloneMode: 'quick', // 'quick' | 'transcript'
     recorder: null,
+    // LoRA Recording Studio state:
+    studio: {
+      datasets: [],
+      activeName: null,
+      record: null, // full DatasetRecord
+      activeClipId: null,
+      styleFilter: 'all',
+      statusFilter: 'all',
+      editing: false,
+      recorder: null,
+      savingAudio: false,
+      lastExport: null,
+      audioNonce: 0,
+    },
     // Playback & history:
     latestOutput: null,
     history: [],
@@ -1057,14 +1601,22 @@
     renderToneChips();
     renderSavedLibrary();
     renderHistory();
+    renderStudio();
     updateCliMirror();
   }
 
   function setView(view) {
+    if (state.view === 'studio' && view !== 'studio' && state.studio.recorder) {
+      studioCancelRecord();
+    }
     state.view = view;
     $('viewTts').classList.toggle('hidden', view !== 'tts');
     $('viewClone').classList.toggle('hidden', view !== 'clone');
+    $('viewStudio').classList.toggle('hidden', view !== 'studio');
     document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+    if (view === 'studio') {
+      loadDatasets();
+    }
   }
 
   document.querySelectorAll('.nav-tab').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
@@ -2120,6 +2672,749 @@
     }
   }
 
+  // ==================== LORA RECORDING STUDIO LOGIC ====================
+  const STUDIO_STYLES = ['natural', 'podcast', 'energetic', 'calm'];
+
+  function fmtMinSec(totalSecs) {
+    const s = Math.max(0, Math.round(totalSecs || 0));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    if (state.lang === 'zh-CN') return m > 0 ? `${m}分${r}秒` : `${r}秒`;
+    return m > 0 ? `${m}m ${r}s` : `${r}s`;
+  }
+
+  function makeValidDatasetSlug(displayName) {
+    const ascii = displayName.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+    if (ascii.length >= 2) return ascii.slice(0, 48);
+    return `lora_${Date.now().toString(36)}`;
+  }
+
+  function studioFilteredClips() {
+    const rec = state.studio.record;
+    if (!rec || !rec.clips) return [];
+    return rec.clips.filter((c) => {
+      if (state.studio.styleFilter !== 'all' && c.style !== state.studio.styleFilter) return false;
+      const st = state.studio.statusFilter;
+      if (st === 'todo') return !c.recorded;
+      if (st === 'done') return Boolean(c.recorded);
+      if (st === 'warn') return Boolean(c.recorded && c.metrics && c.metrics.quality !== 'good');
+      return true;
+    });
+  }
+
+  function studioActiveClip() {
+    const rec = state.studio.record;
+    if (!rec || !rec.clips || !rec.clips.length) return null;
+    const found = rec.clips.find((c) => c.id === state.studio.activeClipId);
+    if (found) return found;
+    const firstTodo = rec.clips.find((c) => !c.recorded);
+    const fallback = firstTodo || rec.clips[0];
+    state.studio.activeClipId = fallback.id;
+    return fallback;
+  }
+
+  function updateStudioNavBadge() {
+    const badge = $('navStudioProgress');
+    const rec = state.studio.record;
+    if (rec && rec.clips && rec.clips.length > 0) {
+      const done = rec.clips.filter((c) => c.recorded).length;
+      badge.textContent = `${done}/${rec.clips.length}`;
+      badge.classList.remove('hidden');
+      return;
+    }
+    if (state.studio.datasets.length > 0) {
+      const d = state.studio.datasets[0];
+      badge.textContent = `${d.recordedClips}/${d.totalClips}`;
+      badge.classList.remove('hidden');
+      return;
+    }
+    badge.classList.add('hidden');
+  }
+
+  async function loadDatasets(preferName = null) {
+    try {
+      const resp = await fetch('/v1/datasets');
+      if (!resp.ok) return;
+      state.studio.datasets = await resp.json();
+      const target = preferName || state.studio.activeName || (state.studio.datasets[0] && state.studio.datasets[0].name) || null;
+      if (target && state.studio.datasets.some((d) => d.name === target)) {
+        await loadDatasetDetail(target);
+      } else {
+        state.studio.activeName = null;
+        state.studio.record = null;
+        state.studio.activeClipId = null;
+        renderStudio();
+      }
+      updateStudioNavBadge();
+    } catch (_) {}
+  }
+
+  async function loadDatasetDetail(name, keepClipId = true) {
+    const resp = await fetch(`/v1/datasets/${encodeURIComponent(name)}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const rec = await resp.json();
+    const prevName = state.studio.activeName;
+    state.studio.activeName = rec.name;
+    state.studio.record = rec;
+    if (!keepClipId || prevName !== rec.name || !rec.clips.some((c) => c.id === state.studio.activeClipId)) {
+      const firstTodo = rec.clips.find((c) => !c.recorded);
+      state.studio.activeClipId = firstTodo ? firstTodo.id : (rec.clips[0] ? rec.clips[0].id : null);
+    }
+    state.studio.editing = false;
+    state.studio.lastExport = null;
+    renderStudio();
+    updateStudioNavBadge();
+  }
+
+  async function createStudioDataset(rawName, seedDefaultPrompts) {
+    const t = tr();
+    const label = rawName.trim();
+    if (!label) { showToast(t.studioNeedDatasetName, 'err'); return; }
+    const slug = makeValidDatasetSlug(label);
+    try {
+      const resp = await fetch('/v1/datasets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: slug,
+          description: label,
+          seedDefaultPrompts: Boolean(seedDefaultPrompts),
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      $('studioNewName').value = '';
+      $('studioNewDatasetForm').classList.add('hidden');
+      await loadDatasets(data.name);
+      showToast(t.studioToastCreated(label));
+    } catch (err) {
+      showToast(t.toastErr(err.message), 'err');
+    }
+  }
+
+  function renderStudio() {
+    const t = tr();
+    const s = state.studio;
+
+    // Populate style option labels
+    for (const selId of ['studioAddStyle', 'studioClipStyleSelect']) {
+      const sel = $(selId);
+      if (!sel) continue;
+      for (const opt of sel.options) {
+        if (t.studioStyleNames[opt.value]) opt.textContent = t.studioStyleNames[opt.value];
+      }
+    }
+    $('studioNewName').placeholder = t.studioNewNamePlaceholder;
+    $('studioAddText').placeholder = t.studioAddTextPlaceholder;
+    $('studioMicAdvice').textContent = t.studioMicAdvice;
+    $('studioKbdHint').textContent = t.studioKbdHint;
+
+    // Dataset dropdown
+    const dsSel = $('studioDatasetSelect');
+    dsSel.innerHTML = '';
+    for (const d of s.datasets) {
+      const opt = document.createElement('option');
+      opt.value = d.name;
+      const title = (d.description && d.description.trim()) ? d.description.trim() : d.name;
+      opt.textContent = `${title} (${d.recordedClips}/${d.totalClips})`;
+      if (d.name === s.activeName) opt.selected = true;
+      dsSel.appendChild(opt);
+    }
+
+    const hasDataset = Boolean(s.record);
+    dsSel.classList.toggle('hidden', !hasDataset);
+    $('btnStudioDeleteDataset').classList.toggle('hidden', !hasDataset);
+    $('btnStudioExport').classList.toggle('hidden', !hasDataset);
+    $('studioProgressWrap').classList.toggle('hidden', !hasDataset);
+    $('studioEmptyState').classList.toggle('hidden', hasDataset);
+    $('studioBody').classList.toggle('hidden', !hasDataset);
+
+    // Export banner
+    const expBanner = $('studioExportBanner');
+    if (s.lastExport && hasDataset) {
+      expBanner.classList.remove('hidden');
+      $('studioExportTitle').textContent = t.studioExportTitle(s.lastExport.totalExported, fmtMinSec(s.lastExport.totalDurationSecs));
+      $('studioExportPathBox').textContent = s.lastExport.exportDir;
+      $('studioExportHint').textContent = t.studioExportHint(s.lastExport.trainClips, s.lastExport.valClips);
+    } else {
+      expBanner.classList.add('hidden');
+    }
+
+    if (!hasDataset) {
+      updateStudioNavBadge();
+      return;
+    }
+
+    const rec = s.record;
+    const total = rec.clips.length;
+    const recordedClips = rec.clips.filter((c) => c.recorded);
+    const doneCount = recordedClips.length;
+    const totalDur = recordedClips.reduce((acc, c) => acc + ((c.metrics && c.metrics.durationSecs) || 0), 0);
+    const pct = total > 0 ? Math.round((doneCount / total) * 100) : 0;
+
+    $('studioProgressFill').style.width = `${pct}%`;
+    $('studioProgressFill').classList.toggle('complete', total > 0 && doneCount === total);
+    $('studioProgressText').textContent = t.studioProgress(doneCount, total, fmtMinSec(totalDur));
+    $('btnStudioExport').disabled = doneCount === 0;
+
+    // Style breakdown summary
+    const byStyle = STUDIO_STYLES.map((st) => {
+      const allSt = rec.clips.filter((c) => c.style === st);
+      if (!allSt.length) return null;
+      const doneSt = allSt.filter((c) => c.recorded).length;
+      return `${t.studioStyleNames[st]} ${doneSt}/${allSt.length}`;
+    }).filter(Boolean);
+    $('studioStyleBreakdown').textContent = byStyle.join(' · ');
+
+    // Filter chips
+    const sfBox = $('studioStyleFilter');
+    sfBox.innerHTML = '';
+    for (const st of ['all', ...STUDIO_STYLES]) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip' + (s.styleFilter === st ? ' active' : '');
+      btn.textContent = st === 'all' ? t.studioFilterAll : t.studioStyleNames[st];
+      btn.addEventListener('click', () => { s.styleFilter = st; renderStudio(); });
+      sfBox.appendChild(btn);
+    }
+
+    const stBox = $('studioStatusFilter');
+    stBox.innerHTML = '';
+    const statusOpts = [
+      ['all', t.studioStatusAll],
+      ['todo', t.studioStatusTodo],
+      ['done', t.studioStatusDone],
+      ['warn', t.studioStatusWarn],
+    ];
+    for (const [k, lbl] of statusOpts) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip' + (s.statusFilter === k ? ' active' : '');
+      btn.textContent = lbl;
+      btn.addEventListener('click', () => { s.statusFilter = k; renderStudio(); });
+      stBox.appendChild(btn);
+    }
+
+    // Clip list
+    const listEl = $('studioClipList');
+    listEl.innerHTML = '';
+    const filtered = studioFilteredClips();
+    if (!filtered.length) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.style.padding = '16px 4px';
+      empty.textContent = t.studioListEmpty;
+      listEl.appendChild(empty);
+    } else {
+      for (const clip of filtered) {
+        const globalIdx = rec.clips.findIndex((c) => c.id === clip.id) + 1;
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'clip-item' + (clip.id === s.activeClipId ? ' active' : '');
+        item.dataset.clipId = clip.id;
+        item.addEventListener('click', () => studioSelectClip(clip.id));
+
+        const top = document.createElement('div');
+        top.className = 'clip-item-top';
+        const left = document.createElement('span');
+        left.className = 'clip-item-left';
+
+        const dot = document.createElement('span');
+        const q = clip.metrics && clip.metrics.quality;
+        if (!clip.recorded) {
+          dot.className = 'clip-status-dot todo';
+          dot.textContent = '○';
+        } else if (q === 'good') {
+          dot.className = 'clip-status-dot good';
+          dot.textContent = '✓';
+        } else {
+          dot.className = 'clip-status-dot warn';
+          dot.textContent = '!';
+        }
+
+        const idx = document.createElement('span');
+        idx.className = 'clip-idx';
+        idx.textContent = `#${String(globalIdx).padStart(2, '0')}`;
+
+        const tag = document.createElement('span');
+        tag.className = `style-tag ${clip.style}`;
+        tag.textContent = t.studioStyleNames[clip.style] || clip.style;
+
+        left.appendChild(dot);
+        left.appendChild(idx);
+        left.appendChild(tag);
+
+        const right = document.createElement('span');
+        right.className = 'muted';
+        right.style.fontFamily = 'var(--mono)';
+        right.style.fontSize = '11.5px';
+        right.textContent = (clip.recorded && clip.metrics) ? `${clip.metrics.durationSecs.toFixed(1)}s` : '';
+
+        top.appendChild(left);
+        top.appendChild(right);
+
+        const snip = document.createElement('div');
+        snip.className = 'clip-snippet';
+        snip.textContent = clip.text;
+
+        item.appendChild(top);
+        item.appendChild(snip);
+        listEl.appendChild(item);
+      }
+    }
+
+    // Teleprompter booth
+    const active = studioActiveClip();
+    $('studioStoragePath').textContent = `~/.voxcpm/datasets/${rec.name}/`;
+    if (!active) {
+      $('studioBoothCounter').textContent = '0 / 0';
+      $('studioCoachingTip').textContent = '';
+      $('studioPromptDisplay').textContent = t.studioBoothEmpty;
+      $('studioReviewBox').classList.add('hidden');
+      $('btnStudioRecord').disabled = true;
+      $('btnStudioEditText').disabled = true;
+      $('btnStudioDeleteClip').disabled = true;
+      updateStudioNavBadge();
+      return;
+    }
+
+    const activeIdx = rec.clips.findIndex((c) => c.id === active.id);
+    $('studioBoothCounter').textContent = `#${String(activeIdx + 1).padStart(2, '0')} / ${rec.clips.length} · ${active.id}`;
+    $('studioClipStyleSelect').value = active.style;
+    $('studioCoachingTip').textContent = t.studioStyleTips[active.style] || '';
+    $('studioPromptDisplay').textContent = active.text;
+    $('studioPromptDisplay').classList.toggle('hidden', s.editing);
+    $('studioEditWrap').classList.toggle('hidden', !s.editing);
+    $('btnStudioEditText').disabled = false;
+    $('btnStudioDeleteClip').disabled = false;
+
+    const recBtn = $('btnStudioRecord');
+    recBtn.disabled = s.savingAudio;
+    if (!s.recorder) {
+      recBtn.classList.remove('recording');
+      recBtn.textContent = t.studioBtnRecStart;
+      $('studioVuStatus').textContent = t.studioVuIdle;
+      $('studioVuFill').style.width = '0%';
+      $('studioRecTimer').textContent = '0.0s';
+    }
+
+    // Review panel
+    const reviewBox = $('studioReviewBox');
+    if (active.recorded && active.metrics) {
+      reviewBox.classList.remove('hidden');
+      const m = active.metrics;
+      const q = m.quality || 'good';
+      const toneClass = q === 'good' ? 'good' : (q === 'clipping' ? 'bad' : 'warn');
+      reviewBox.className = `review-panel ${toneClass}`;
+      const badge = $('studioQualityBadge');
+      badge.className = `quality-pill ${toneClass}`;
+      badge.textContent = t.studioQualityLabels[q] || q;
+      $('studioQualityMetrics').textContent =
+        `${m.durationSecs.toFixed(1)}s · ${(m.sampleRate / 1000).toFixed(1)}kHz · Peak ${m.peakDbfs.toFixed(1)} dBFS · RMS ${m.rmsDbfs.toFixed(1)} dBFS`;
+
+      const audioEl = $('studioClipAudio');
+      const desiredSrc = `/v1/datasets/${encodeURIComponent(rec.name)}/clips/${encodeURIComponent(active.id)}/audio?v=${active.updatedAtSecs}_${s.audioNonce}`;
+      if (audioEl.dataset.clipKey !== desiredSrc) {
+        audioEl.dataset.clipKey = desiredSrc;
+        audioEl.src = desiredSrc;
+      }
+    } else {
+      reviewBox.classList.add('hidden');
+      const audioEl = $('studioClipAudio');
+      audioEl.pause();
+      audioEl.removeAttribute('src');
+      audioEl.dataset.clipKey = '';
+    }
+
+    $('btnStudioPrev').disabled = activeIdx <= 0;
+    $('btnStudioNext').disabled = activeIdx >= rec.clips.length - 1;
+    updateStudioNavBadge();
+  }
+
+  function studioSelectClip(clipId) {
+    if (state.studio.recorder) studioCancelRecord();
+    state.studio.activeClipId = clipId;
+    state.studio.editing = false;
+    renderStudio();
+    const activeEl = $('studioClipList').querySelector(`[data-clip-id="${CSS.escape(clipId)}"]`);
+    if (activeEl) activeEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  function studioStepClip(delta) {
+    const rec = state.studio.record;
+    if (!rec || !rec.clips.length) return;
+    const idx = rec.clips.findIndex((c) => c.id === state.studio.activeClipId);
+    const nextIdx = Math.max(0, Math.min(rec.clips.length - 1, idx + delta));
+    studioSelectClip(rec.clips[nextIdx].id);
+  }
+
+  function studioJumpNextUnrecorded() {
+    const rec = state.studio.record;
+    if (!rec || !rec.clips.length) return;
+    const idx = rec.clips.findIndex((c) => c.id === state.studio.activeClipId);
+    for (let i = idx + 1; i < rec.clips.length; i++) {
+      if (!rec.clips[i].recorded) { studioSelectClip(rec.clips[i].id); return; }
+    }
+    for (let i = 0; i <= idx; i++) {
+      if (!rec.clips[i].recorded) { studioSelectClip(rec.clips[i].id); return; }
+    }
+    showToast(tr().studioAllDone);
+  }
+
+  function studioCancelRecord() {
+    const r = state.studio.recorder;
+    if (!r) return;
+    state.studio.recorder = null;
+    clearInterval(r.timer);
+    try { r.proc.disconnect(); r.source.disconnect(); if (r.mute) r.mute.disconnect(); } catch (_) {}
+    r.stream.getTracks().forEach((trck) => trck.stop());
+    r.ctx.close().catch(() => {});
+    $('btnStudioRecord').classList.remove('recording');
+    $('btnStudioRecord').textContent = tr().studioBtnRecStart;
+    $('studioVuStatus').textContent = tr().studioVuIdle;
+    $('studioVuFill').style.width = '0%';
+    $('studioRecTimer').textContent = '0.0s';
+  }
+
+  async function studioToggleRecord() {
+    if (state.studio.savingAudio) return;
+    if (state.studio.recorder) {
+      await studioStopAndSaveRecord();
+      return;
+    }
+    const active = studioActiveClip();
+    if (!active || !state.studio.record) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast(tr().toastMicUnavail, 'err');
+      return;
+    }
+    // Pause any active playback before opening the mic so it doesn't bleed into the recording.
+    $('studioClipAudio').pause();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      });
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const source = ctx.createMediaStreamSource(stream);
+      const proc = ctx.createScriptProcessor(4096, 1, 1);
+      const chunks = [];
+      const btn = $('btnStudioRecord');
+      btn.classList.add('recording');
+      $('studioVuStatus').textContent = tr().studioVuLive;
+
+      proc.onaudioprocess = (ev) => {
+        const inp = ev.inputBuffer.getChannelData(0);
+        chunks.push(new Float32Array(inp));
+        let sum = 0;
+        let peak = 0;
+        for (let i = 0; i < inp.length; i++) {
+          const a = Math.abs(inp[i]);
+          if (a > peak) peak = a;
+          sum += inp[i] * inp[i];
+        }
+        const rms = Math.sqrt(sum / inp.length);
+        const level = Math.min(100, Math.max(rms * 380, peak * 95));
+        $('studioVuFill').style.width = level.toFixed(1) + '%';
+        $('studioVuStatus').textContent = peak >= 0.92 ? tr().studioVuClip : tr().studioVuLive;
+      };
+      const mute = ctx.createGain();
+      mute.gain.value = 0;
+      source.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+
+      const startMs = performance.now();
+      const clipIdAtStart = active.id;
+      const dsNameAtStart = state.studio.record.name;
+      const timer = setInterval(() => {
+        const sec = ((performance.now() - startMs) / 1000).toFixed(1);
+        btn.textContent = tr().studioBtnRecStop(sec);
+        $('studioRecTimer').textContent = `${sec}s`;
+      }, 80);
+      state.studio.recorder = { ctx, stream, source, proc, mute, chunks, timer, clipId: clipIdAtStart, dsName: dsNameAtStart };
+    } catch (err) {
+      showToast(tr().toastMicDenied(err.message), 'err');
+    }
+  }
+
+  async function studioStopAndSaveRecord() {
+    const r = state.studio.recorder;
+    if (!r) return;
+    state.studio.recorder = null;
+    clearInterval(r.timer);
+    r.proc.disconnect(); r.source.disconnect();
+    if (r.mute) r.mute.disconnect();
+    r.stream.getTracks().forEach((trck) => trck.stop());
+
+    const total = r.chunks.reduce((acc, c) => acc + c.length, 0);
+    const merged = new Float32Array(total);
+    let off = 0;
+    for (const c of r.chunks) { merged.set(c, off); off += c.length; }
+    const sr = r.ctx.sampleRate;
+    r.ctx.close().catch(() => {});
+
+    $('btnStudioRecord').classList.remove('recording');
+    $('btnStudioRecord').textContent = tr().studioBtnRecStart;
+    $('studioVuStatus').textContent = tr().studioVuIdle;
+    $('studioVuFill').style.width = '0%';
+    $('studioRecTimer').textContent = '0.0s';
+
+    if (total === 0) return;
+
+    state.studio.savingAudio = true;
+    $('btnStudioRecord').disabled = true;
+    try {
+      const wav = encodeWavPcm16(merged, sr);
+      const b64 = bytesToBase64(wav);
+      const resp = await fetch(`/v1/datasets/${encodeURIComponent(r.dsName)}/clips/${encodeURIComponent(r.clipId)}/audio`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ audioWavBase64: b64 }),
+      });
+      const updatedClip = await resp.json();
+      if (!resp.ok) throw new Error(updatedClip.error || `HTTP ${resp.status}`);
+
+      // Patch local state immediately
+      state.studio.audioNonce += 1;
+      const rec = state.studio.record;
+      let clipIndex = 1;
+      if (rec && rec.name === r.dsName) {
+        const idx = rec.clips.findIndex((c) => c.id === updatedClip.id);
+        if (idx >= 0) {
+          rec.clips[idx] = updatedClip;
+          clipIndex = idx + 1;
+        }
+      }
+      // Refresh summary counts in dropdown
+      const dsItem = state.studio.datasets.find((d) => d.name === r.dsName);
+      if (dsItem && rec) {
+        dsItem.recordedClips = rec.clips.filter((c) => c.recorded).length;
+        dsItem.totalClips = rec.clips.length;
+      }
+
+      const isGood = updatedClip.metrics && updatedClip.metrics.quality === 'good';
+      renderStudio();
+      showToast(tr().studioToastSavedClip(clipIndex, isGood), isGood ? 'ok' : 'err');
+
+      if ($('optStudioAutoAdvance').checked && isGood) {
+        studioJumpNextUnrecorded();
+      } else if ($('optStudioAutoPlay').checked) {
+        const audioEl = $('studioClipAudio');
+        audioEl.currentTime = 0;
+        audioEl.play().catch(() => {});
+      }
+    } catch (err) {
+      showToast(tr().toastErr(err.message), 'err');
+    } finally {
+      state.studio.savingAudio = false;
+      $('btnStudioRecord').disabled = false;
+    }
+  }
+
+  // Wire Recording Studio events
+  $('studioDatasetSelect').addEventListener('change', async (e) => {
+    if (state.studio.recorder) studioCancelRecord();
+    try { await loadDatasetDetail(e.target.value, false); } catch (err) { showToast(tr().toastErr(err.message), 'err'); }
+  });
+  $('btnStudioNewToggle').addEventListener('click', () => {
+    $('studioNewDatasetForm').classList.toggle('hidden');
+    if (!$('studioNewDatasetForm').classList.contains('hidden')) $('studioNewName').focus();
+  });
+  $('btnStudioCreateCancel').addEventListener('click', () => $('studioNewDatasetForm').classList.add('hidden'));
+  $('btnStudioCreateSubmit').addEventListener('click', () => {
+    createStudioDataset($('studioNewName').value, $('studioSeedPrompts').checked);
+  });
+  $('btnStudioQuickStart').addEventListener('click', () => {
+    const defaultTitle = state.lang === 'zh-CN' ? '我的声音训练集' : 'my-voice-lora';
+    createStudioDataset(defaultTitle, true);
+  });
+  $('btnStudioDeleteDataset').addEventListener('click', async () => {
+    const rec = state.studio.record;
+    if (!rec) return;
+    const title = (rec.description && rec.description.trim()) ? rec.description.trim() : rec.name;
+    if (!window.confirm(tr().studioConfirmDeleteDs(title))) return;
+    if (state.studio.recorder) studioCancelRecord();
+    try {
+      const resp = await fetch(`/v1/datasets/${encodeURIComponent(rec.name)}`, { method: 'DELETE' });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
+        throw new Error(err.error || `HTTP ${resp.status}`);
+      }
+      state.studio.activeName = null;
+      state.studio.record = null;
+      state.studio.activeClipId = null;
+      showToast(tr().studioToastDeletedDs(title));
+      await loadDatasets();
+    } catch (err) {
+      showToast(tr().toastErr(err.message), 'err');
+    }
+  });
+  $('btnStudioExport').addEventListener('click', async () => {
+    const rec = state.studio.record;
+    if (!rec) return;
+    const btn = $('btnStudioExport');
+    btn.disabled = true;
+    try {
+      const resp = await fetch(`/v1/datasets/${encodeURIComponent(rec.name)}/export`, { method: 'POST' });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      state.studio.lastExport = data;
+      renderStudio();
+      showToast(tr().studioToastExported(data.totalExported));
+    } catch (err) {
+      showToast(tr().toastErr(err.message), 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $('btnStudioCopyExportPath').addEventListener('click', async () => {
+    if (!state.studio.lastExport) return;
+    try {
+      await navigator.clipboard.writeText(state.studio.lastExport.exportDir);
+      showToast(tr().studioToastCopiedPath);
+    } catch (_) {}
+  });
+
+  // Add custom script clips
+  $('btnStudioAddToggle').addEventListener('click', () => {
+    $('studioAddClipsForm').classList.toggle('hidden');
+    if (!$('studioAddClipsForm').classList.contains('hidden')) $('studioAddText').focus();
+  });
+  $('btnStudioAddCancel').addEventListener('click', () => $('studioAddClipsForm').classList.add('hidden'));
+  $('btnStudioAddSubmit').addEventListener('click', async () => {
+    const rec = state.studio.record;
+    if (!rec) return;
+    const text = $('studioAddText').value.trim();
+    if (!text) { showToast(tr().studioNeedClipText, 'err'); return; }
+    try {
+      const resp = await fetch(`/v1/datasets/${encodeURIComponent(rec.name)}/clips`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          style: $('studioAddStyle').value,
+          text,
+          autoSplit: $('studioAddAutoSplit').checked,
+        }),
+      });
+      const added = await resp.json();
+      if (!resp.ok) throw new Error(added.error || `HTTP ${resp.status}`);
+      $('studioAddText').value = '';
+      $('studioAddClipsForm').classList.add('hidden');
+      await loadDatasetDetail(rec.name, true);
+      if (added.length > 0) studioSelectClip(added[0].id);
+      showToast(tr().studioToastAddedClips(added.length));
+    } catch (err) {
+      showToast(tr().toastErr(err.message), 'err');
+    }
+  });
+
+  // Edit clip text / style
+  $('btnStudioEditText').addEventListener('click', () => {
+    const active = studioActiveClip();
+    if (!active) return;
+    state.studio.editing = !state.studio.editing;
+    if (state.studio.editing) $('studioEditInput').value = active.text;
+    renderStudio();
+    if (state.studio.editing) $('studioEditInput').focus();
+  });
+  $('btnStudioEditCancel').addEventListener('click', () => {
+    state.studio.editing = false;
+    renderStudio();
+  });
+  $('btnStudioEditSave').addEventListener('click', async () => {
+    const rec = state.studio.record;
+    const active = studioActiveClip();
+    if (!rec || !active) return;
+    const newText = $('studioEditInput').value.trim();
+    if (!newText) { showToast(tr().studioNeedClipText, 'err'); return; }
+    try {
+      const resp = await fetch(`/v1/datasets/${encodeURIComponent(rec.name)}/clips/${encodeURIComponent(active.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: newText }),
+      });
+      const updated = await resp.json();
+      if (!resp.ok) throw new Error(updated.error || `HTTP ${resp.status}`);
+      const idx = rec.clips.findIndex((c) => c.id === updated.id);
+      if (idx >= 0) rec.clips[idx] = updated;
+      state.studio.editing = false;
+      renderStudio();
+      showToast(tr().studioToastUpdatedClip);
+    } catch (err) {
+      showToast(tr().toastErr(err.message), 'err');
+    }
+  });
+  $('studioClipStyleSelect').addEventListener('change', async (e) => {
+    const rec = state.studio.record;
+    const active = studioActiveClip();
+    if (!rec || !active) return;
+    try {
+      const resp = await fetch(`/v1/datasets/${encodeURIComponent(rec.name)}/clips/${encodeURIComponent(active.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ style: e.target.value }),
+      });
+      const updated = await resp.json();
+      if (!resp.ok) throw new Error(updated.error || `HTTP ${resp.status}`);
+      const idx = rec.clips.findIndex((c) => c.id === updated.id);
+      if (idx >= 0) rec.clips[idx] = updated;
+      renderStudio();
+    } catch (err) {
+      showToast(tr().toastErr(err.message), 'err');
+    }
+  });
+  $('btnStudioDeleteClip').addEventListener('click', async () => {
+    const rec = state.studio.record;
+    const active = studioActiveClip();
+    if (!rec || !active) return;
+    if (!window.confirm(tr().studioConfirmDeleteClip)) return;
+    if (state.studio.recorder) studioCancelRecord();
+    const oldIdx = rec.clips.findIndex((c) => c.id === active.id);
+    try {
+      const resp = await fetch(`/v1/datasets/${encodeURIComponent(rec.name)}/clips/${encodeURIComponent(active.id)}`, {
+        method: 'DELETE',
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
+        throw new Error(err.error || `HTTP ${resp.status}`);
+      }
+      rec.clips.splice(oldIdx, 1);
+      const next = rec.clips[Math.min(oldIdx, rec.clips.length - 1)] || null;
+      state.studio.activeClipId = next ? next.id : null;
+      renderStudio();
+    } catch (err) {
+      showToast(tr().toastErr(err.message), 'err');
+    }
+  });
+  $('btnStudioRecord').addEventListener('click', studioToggleRecord);
+  $('btnStudioRerecord').addEventListener('click', () => {
+    if (!state.studio.recorder) studioToggleRecord();
+  });
+  $('btnStudioClearAudio').addEventListener('click', async () => {
+    const rec = state.studio.record;
+    const active = studioActiveClip();
+    if (!rec || !active) return;
+    try {
+      const resp = await fetch(`/v1/datasets/${encodeURIComponent(rec.name)}/clips/${encodeURIComponent(active.id)}/audio`, {
+        method: 'DELETE',
+      });
+      const updated = await resp.json();
+      if (!resp.ok) throw new Error(updated.error || `HTTP ${resp.status}`);
+      const idx = rec.clips.findIndex((c) => c.id === updated.id);
+      if (idx >= 0) rec.clips[idx] = updated;
+      renderStudio();
+      showToast(tr().studioToastClearedClip);
+    } catch (err) {
+      showToast(tr().toastErr(err.message), 'err');
+    }
+  });
+  $('btnStudioPrev').addEventListener('click', () => studioStepClip(-1));
+  $('btnStudioNext').addEventListener('click', () => studioStepClip(1));
+  $('btnStudioNextTodo').addEventListener('click', studioJumpNextUnrecorded);
+
   // ---- Wire Remaining Buttons ----
   $('btnStream').addEventListener('click', runStream);
   $('btnBatch').addEventListener('click', runBatch);
@@ -2197,6 +3492,30 @@
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && state.view === 'tts') {
       e.preventDefault();
       if (!$('btnStream').disabled) runStream();
+      return;
+    }
+    if (state.view === 'studio') {
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) {
+        return;
+      }
+      if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault();
+        studioToggleRecord();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        studioStepClip(-1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        studioStepClip(1);
+      } else if ((e.key === 'r' || e.key === 'R') && !e.metaKey && !e.ctrlKey) {
+        const audioEl = $('studioClipAudio');
+        if (audioEl && audioEl.src) {
+          e.preventDefault();
+          audioEl.currentTime = 0;
+          audioEl.play().catch(() => {});
+        }
+      }
     }
   });
 
@@ -2214,7 +3533,7 @@
 
       state.presets = await pResp.json();
       renderVoicesInTts();
-      await loadVoices();
+      await Promise.all([loadVoices(), loadDatasets()]);
     } catch (_) {
       state.online = false;
       $('statusDot').className = 'dot err';
