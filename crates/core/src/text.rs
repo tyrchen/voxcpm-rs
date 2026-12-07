@@ -26,23 +26,33 @@ pub fn normalize_text(raw: &str) -> String {
     text = text
         .replace('\r', "\n")
         .replace('\t', " ")
-        .replace(['“', '”'], "\"")
-        .replace(['‘', '’'], "'")
         .replace("……", "，")
         .replace("...", if has_cjk { "，" } else { ", " })
         .replace("——", if has_cjk { "，" } else { ", " })
-        .replace('—', if has_cjk { "，" } else { ", " })
-        .replace(['【', '】', '「', '」', '『', '』'], " ");
+        .replace('—', if has_cjk { "，" } else { ", " });
 
     if has_cjk {
+        // Normalize corner/bracket quotes into standard Chinese curly quotes `“...”` so
+        // VoxCPM2 preserves natural emphasis and phrasing boundaries around quoted terms.
         text = text
+            .replace(['「', '『', '【'], "“")
+            .replace(['」', '』', '】'], "”")
             .replace('²', "平方")
             .replace('³', "立方")
             .replace('√', "根号")
             .replace('≈', "约等于")
             .replace('=', "等于");
         text = verbalize_cjk_percentages(&text);
+    } else {
+        text = text
+            .replace(['“', '”', '「', '」', '『', '』'], "\"")
+            .replace(['‘', '’'], "'")
+            .replace(['【', '】'], " ");
     }
+
+    // Verbalize standalone dot-prefixed technical identifiers (e.g. `.git`, `.env`) while
+    // leaving decimals (`1.2`), versions (`v2.0`), and domains (`example.com`) untouched.
+    text = verbalize_dotfiles(&text);
 
     // Preserve paragraph breaks as natural sentence boundaries if a line doesn't end with
     // terminal punctuation, otherwise collapse newlines to spaces.
@@ -68,7 +78,8 @@ pub fn normalize_text(raw: &str) -> String {
 
     let collapsed = collapse_spaces(&joined);
     if has_cjk {
-        remove_cjk_adjacent_spaces(&collapsed)
+        let spaced = remove_cjk_adjacent_spaces(&collapsed);
+        pad_cjk_quoted_phrases(&spaced)
     } else {
         collapsed
     }
@@ -216,8 +227,61 @@ fn collapse_spaces(s: &str) -> String {
     out
 }
 
-/// Remove spaces between CJK characters (and between CJK and punctuation), while keeping
-/// spaces between ASCII alphanumeric words intact.
+/// Verbalize standalone dot-prefixed technical identifiers (e.g. `.git`, `.env`, `.gitignore`)
+/// into `dot <name>` with clean word spacing, while keeping decimals (`1.2`), versions (`v2.0`),
+/// and domains (`example.com`) untouched.
+fn verbalize_dotfiles(text: &str) -> String {
+    if !text.contains('.') {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '.' {
+            let prev_is_ident = i
+                .checked_sub(1)
+                .and_then(|p| chars.get(p).copied())
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '/');
+            if !prev_is_ident {
+                let mut j = i + 1;
+                while j < chars.len() && (chars[j].is_ascii_alphabetic() || chars[j] == '_') {
+                    j += 1;
+                }
+                if j >= i + 3 {
+                    if !out.is_empty()
+                        && !out.ends_with(|c: char| c.is_whitespace() || is_opening_wrapper(c))
+                    {
+                        out.push(' ');
+                    }
+                    out.push_str("dot ");
+                    for &c in &chars[i + 1..j] {
+                        out.push(c);
+                    }
+                    if chars
+                        .get(j)
+                        .is_some_and(|&c| is_cjk(c) || c.is_ascii_alphanumeric())
+                    {
+                        out.push(' ');
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn is_opening_wrapper(ch: char) -> bool {
+    matches!(ch, '"' | '\'' | '“' | '‘' | '「' | '『' | '(' | '（')
+}
+
+/// Remove stray spaces between CJK characters (and between CJK and CJK punctuation), while
+/// preserving spaces around ASCII/English words so BPE tokenization of bilingual technical terms
+/// (`一个 Markdown 文件`, `点 git`, `每个 agent 开工时`) remains clean and accurate.
 fn remove_cjk_adjacent_spaces(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
@@ -225,14 +289,75 @@ fn remove_cjk_adjacent_spaces(s: &str) -> String {
         if ch == ' ' {
             let prev = idx.checked_sub(1).and_then(|p| chars.get(p).copied());
             let next = chars.get(idx + 1).copied();
-            let keep = matches!((prev, next), (Some(a), Some(b)) if a.is_ascii_alphanumeric() && b.is_ascii_alphanumeric())
-                || matches!((prev, next), (Some(a), Some(b)) if is_ascii_word_boundary_punc(a) && b.is_ascii_alphanumeric());
+            let keep = match (prev, next) {
+                (Some(a), Some(b)) if a.is_ascii_alphanumeric() && b.is_ascii_alphanumeric() => {
+                    true
+                }
+                (Some(a), Some(b))
+                    if is_ascii_word_boundary_punc(a) && b.is_ascii_alphanumeric() =>
+                {
+                    true
+                }
+                (Some(a), Some(b))
+                    if (is_cjk(a) && b.is_ascii_alphanumeric())
+                        || (a.is_ascii_alphanumeric() && is_cjk(b)) =>
+                {
+                    true
+                }
+                _ => false,
+            };
             if keep {
                 out.push(' ');
             }
         } else {
             out.push(ch);
         }
+    }
+    out
+}
+
+/// Add subtle prosodic boundaries around Chinese quoted phrases (`“...”`) when they sit directly
+/// adjacent to CJK words without punctuation, preventing TTS from running quoted terms together
+/// with surrounding words (e.g. `「往仓库里写」成了` -> `“往仓库里写”，成了`, `好几个「最新」` ->
+/// `好几个 “最新”`).
+fn pad_cjk_quoted_phrases(s: &str) -> String {
+    if !s.contains('“') {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len() + 16);
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '“' {
+            // Find matching closing `”`
+            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == '”') {
+                let end_idx = i + 1 + rel_end;
+                let inner_len = end_idx - (i + 1);
+                let prev_cjk = i
+                    .checked_sub(1)
+                    .and_then(|p| chars.get(p).copied())
+                    .is_some_and(is_cjk);
+                let next_cjk = chars.get(end_idx + 1).copied().is_some_and(is_cjk);
+
+                if prev_cjk && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+                for &c in &chars[i..=end_idx] {
+                    out.push(c);
+                }
+                if next_cjk {
+                    if inner_len >= 4 {
+                        out.push('，');
+                    } else {
+                        out.push(' ');
+                    }
+                }
+                i = end_idx + 1;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
     }
     out
 }
@@ -571,5 +696,31 @@ mod tests {
         assert!(norm.contains("百分之99.5"));
         assert!(norm.contains("标题。"));
         assert!(norm.contains("项目，非常自然！"));
+        assert!(norm.contains("这是 VoxCPM2 在 Mac 上"));
+    }
+
+    #[test]
+    fn test_should_preserve_cjk_english_spaces_quotes_and_verbalize_dotfiles() {
+        assert_eq!(
+            normalize_text("每篇文档就是仓库里的一个 Markdown 文件。"),
+            "每篇文档就是仓库里的一个 Markdown 文件。"
+        );
+        assert_eq!(
+            normalize_text("放了一个只读的 .git，像一道影子。"),
+            "放了一个只读的 dot git，像一道影子。"
+        );
+        assert_eq!(
+            normalize_text("因为一路做下来，「往仓库里写」成了一个接口。"),
+            "因为一路做下来，“往仓库里写”，成了一个接口。"
+        );
+        assert_eq!(
+            normalize_text("并且允许同时有好几个「最新」。"),
+            "并且允许同时有好几个 “最新”。"
+        );
+        // Decimals and filenames must not be touched by dotfile verbalization
+        assert_eq!(
+            normalize_text("版本 v2.0 提升了 1.2 倍，查看 main.rs。"),
+            "版本 v2.0 提升了 1.2 倍，查看 main.rs。"
+        );
     }
 }
