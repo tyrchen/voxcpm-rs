@@ -1,6 +1,6 @@
 # voxcpm-rs
 
-纯 Rust 编写的 **Apple Silicon MLX** 版 **VoxCPM2** 语音合成与声音克隆引擎：包含可直接被第三方 Rust 程序引入的核心库（`voxcpm-rs-core`），以及集成了本地命令行、实时播放、双语 Studio WebUI（`/`）、交互式 API 文档页（`/docs`）和流式 HTTP 服务于一体的统一 CLI（`voxcpm`）。
+纯 Rust 编写的 **Zero-MLX 原生 Apple Silicon Metal** 版 **VoxCPM2** 语音合成与声音克隆引擎：零 C++/MLX 运行时依赖、零外部 `mlx.metallib` 文件，AOT 编译内嵌 Metal 3 + Metal 4 NAX 着色器库；包含可直接被第三方 Rust 程序引入的核心库（`voxcpm-rs-core`），以及集成了本地命令行、实时播放、双语 Studio WebUI（`/`）、交互式 API 文档页（`/docs`）和流式 HTTP 服务于一体的统一 CLI（`voxcpm`）。
 
 无需 Python 环境、无需外部 CDN，完全离线运行在 Apple Silicon Mac 上，输出 **48 kHz 原生高清人声**，并直接集成 **macOS 原生 Apple `AUNewTimePitch`（与 iMovie / Final Cut Pro 同源）** 实现自然顺滑的变速不变调（Preserve Pitch）。
 
@@ -16,7 +16,7 @@
   4. **Ultimate Clone 高保真逐字稿续写克隆**（音频 + 精确逐字稿，最高音色与韵律还原度）
   5. **复用共享语音库**（`~/.voxcpm/voices`，WebUI 录制/上传保存的声音在 CLI 与第三方 Rust 程序中立即可用）
 - **Apple iMovie 同款原生变速保调（`AUNewTimePitch`）**：调用 macOS `AudioToolbox.framework` 原生频峰相位锁定 + 群延迟瞬态保护引擎，支持 `0.5x–2.0x` 变速保调与 `-6..+6` 半音微调；取消保调时切换为 Apple 原生 `AUVarispeed`。
-- **低延迟流式播放**：基于 AudioVAE V2 滑窗因果解码，首音延迟（TTFA）约 **220–400 ms**；CLI 使用 `cpal` CoreAudio 实时输出，WebUI 使用 `AudioWorklet` 环形缓冲 + 硬件采样率自适应保护。
+- **低延迟流式播放**：基于 AudioVAE V2 有状态流式解码，首音延迟（TTFA）低至 **~196 ms**；CLI 使用 `cpal` CoreAudio 实时输出，WebUI 使用 `AudioWorklet` 环形缓冲 + 硬件采样率自适应保护。
 - **双语 WebUI + 内置 `/docs` 文档**：`GET /` 提供面向普通用户的三步式中文/英文语音工作台与声音克隆向导，`GET /docs` 提供交互式 API 文档、在线试调（Try It Live）与 Rust Crate / CLI 代码示例。
 
 ---
@@ -28,45 +28,46 @@
 ```mermaid
 flowchart LR
     A["输入文本<br/>中/英/混读"] --> B["双语标点分段<br/>+ OpenBMB CJK 分词"]
-    B --> C["MiniCPM-4 主干<br/>(MLX Metal 8bit/4bit/bf16)"]
+    B --> C["MiniCPM-4 主干<br/>(Native Metal 3 / Metal 4 NAX)"]
     C --> D["LocDiT CFM 扩散<br/>FP32 Euler ODE + CFG-Zero*"]
-    D --> E["AudioVAE V2 滑窗解码<br/>48 kHz 原生 PCM"]
+    D --> E["AudioVAE V2 有状态流式解码<br/>48 kHz 原生 PCM"]
     E --> F["Apple AUNewTimePitch<br/>(iMovie 同款 Preserve Pitch)"]
     F --> G["CoreAudio / HTTP Stream / WAV"]
 ```
 
 ### 关键工程做法
 
-1. **Pinned MLX Actor 线程模型（防止 Metal 线程亲和性崩溃）**
-   - MLX Metal 上下文对跨线程并发极敏感。`InferenceEngine` 将整个 `VoxCpm2Model` 固定在**唯一一条专用 OS 线程**中，对外通过有界 `tokio::sync::mpsc` 通道暴露完全 `Send + Sync + Clone` 的异步句柄，天然支持高并发 HTTP 请求排队与优雅停机。
-2. **零同步热路径（Zero-Sync Hot Path）**
-   - 预计算并缓存 LongRoPE 旋转位置编码表，使用原生 Metal FlashAttention 因果掩码（`ScaledDotProductAttentionMask::Causal`），每个 6.25 Hz 音频 Patch（160 ms）仅在步末执行**一次** `transforms::eval()`，避免 GPU/CPU 频繁同步抖动。
+1. **Zero-MLX 原生 Metal 3 / Metal 4 NAX AOT 引擎**
+   - 独立 [`crates/metal-runtime`](crates/metal-runtime) (`voxcpm-metal-runtime`) 在编译期通过 Xcode `xcrun metal` 将手写 MSL 着色器分别 AOT 编译为通用 Metal 3 与 Apple M5+ Metal 4 NAX（`mpp::tensor_ops::matmul2d`）双 `.metallib` 并以 `include_bytes!` 静态内嵌到二进制中，彻底杜绝外部 `mlx.metallib` 版本错配问题，洁净编译仅约 **8 秒**。
+   - 权重直接通过 `pread` 零拷贝载入 Apple Silicon 统一内存（`MTLStorageModeShared`），原生支持 `mlx-community/VoxCPM2-{8bit,4bit,bf16}` 的 MLX 仿射量化与稠密 BF16/FP32 权重。
+2. **Pinned Metal Actor 线程模型 + 单 CommandBatch 零同步热路径**
+   - `InferenceEngine` 将整个 `VoxCpm2Model` 固定在**唯一一条专用 OS 线程**中，对外通过有界 `tokio::sync::mpsc` 通道暴露完全 `Send + Sync + Clone` 的异步句柄，天然支持高并发 HTTP 请求排队与优雅停机。
+   - 整个 Prefill 与每一步 6.25 Hz 音频 Patch 自回归（`base_lm` + `residual_lm` + `FSQ` + `LocDiT/CFM` + `LocEnc`）各封装为**单次 Metal `CommandBatch`**，配合预分配 `ScratchArena` 零堆分配缓冲池，消除高频 GPU/CPU 同步抖动。
 3. **FP32 CFM Euler ODE 与 CFG-Zero\***
-   - 扩散估计器在 BF16 权重下高速运行，而 Euler ODE 积分状态 `current_x` 与 `st_star` 投影缩放全程保持 **FP32**，彻底消除多步迭代的 BF16 量化毛刺；当 `cfg == 1.0` 时自动走单分支快速路径。
-4. **AudioVAE V2 因果滑窗流式解码 + 静音裁切**
-   - 参考音编码为 16 kHz、生成解码为 48 kHz；流式解码保留前 4 个 Patch 作为因果上下文窗口只切出新增帧，并在段首尾施加 3 ms 余弦淡入淡出。参考音频默认经过能量 VAD 裁切（尾部静音 ≤ 200 ms），防止 Stop Head 拖尾产生噪声。
+   - 扩散估计器在 BF16 权重下走 NAX 硬件张量加速运行，而 Euler ODE 积分状态 `current_x` 与 `st_star` 投影缩放全程保持 **FP32**，彻底消除多步迭代的 BF16 量化毛刺；当 `cfg == 1.0` 时自动走单分支快速路径。
+4. **AudioVAE V2 纯 Metal 有状态流式解码 + 静音裁切**
+   - 参考音编码为 16 kHz、生成解码为 48 kHz；基于深度可分离/转置 1D 卷积缓存（causal conv ring state）实现与整段批量解码数值等价（`max_err < 1e-4`）的逐块流式解码，并在段首尾施加 3 ms 余弦淡入淡出。参考音频默认经过能量 VAD 裁切（尾部静音 ≤ 200 ms），防止 Stop Head 拖尾产生噪声。
 5. **Apple 原生 `AUNewTimePitch` 与最小化 FFI 安全隔离**
    - 变速保调不采用易产生粗糙感或发尖感的手写时域 WSOLA，而是直接封装 macOS 系统自带的 `AudioToolbox.framework` `AUNewTimePitch`（开启 `OfflineRender` 最高音质、`EnableSpectralCoherence` 频峰相位锁定、`EnableTransientPreservation` 瞬态保护）。
-   - 所有 `unsafe` C FFI 被严格隔离在仅 ~350 行的独立薄 crate **`voxcpm-au-timepitch`** 中（开启 `undocumented_unsafe_blocks = "deny"`），从而让 `voxcpm-rs-core` 和 `voxcpm-cli` 全程保持 **`#![forbid(unsafe_code)]`**。
+   - 所有 `unsafe` Metal / AudioToolbox FFI 严格隔离在 [`voxcpm-metal-runtime`](crates/metal-runtime) 与 [`voxcpm-au-timepitch`](crates/au-timepitch) 两个薄底层 crate 中，让 `voxcpm-rs-core` 和 `voxcpm-cli` 全程保持 **`#![forbid(unsafe_code)]`**。
 
 ### Workspace 模块划分
 
 | Crate | 类型 | 职责 |
 | --- | --- | --- |
-| [`crates/core`](crates/core) (`voxcpm-rs-core`) | Library | 核心 MLX 模型、Tokenizer、分段器、内置预设、共享 `VoiceStore`、`InferenceEngine` Actor（100% 安全 Rust） |
+| [`crates/metal-runtime`](crates/metal-runtime) (`voxcpm-metal-runtime`) | Library (Metal) | 原生 Apple Metal 3 / Metal 4 NAX AOT 运行时、统一内存 `ScratchArena`、直接 `pread` safetensors 加载器与全部计算内核 |
+| [`crates/core`](crates/core) (`voxcpm-rs-core`) | Library | 纯安全 Rust 的 VoxCPM2 模型编排、AudioVAE V2、Tokenizer、分段器、内置预设、共享 `VoiceStore`、`InferenceEngine` Actor（`#![forbid(unsafe_code)]`） |
 | [`crates/au-timepitch`](crates/au-timepitch) (`voxcpm-au-timepitch`) | Library (FFI) | macOS `AudioToolbox` `AUNewTimePitch` & `AUVarispeed` 的 RAII 安全流式封装 |
 | [`apps/cli`](apps/cli) (`voxcpm-cli` → `voxcpm`) | Binary | 统一命令行工具（`speak` / `daemon` / `voice` / `presets` / `download` / `info`，支持自动路由到常驻后台服务）+ 内嵌 Studio WebUI 与流式 HTTP API（`voxcpm serve`） |
 
 ---
 
-## 实测性能（Apple M5 Pro 64 GB，`VoxCPM2-8bit`）
+## 实测性能（Apple M5 Pro 64 GB，`VoxCPM2-8bit`，Zero-MLX Metal 4 NAX）
 
-| 场景 | 模型加载 | 首音延迟 (TTFA) | RTF (`耗时 / 音频时长`，`< 1.0` 快于实时) | 峰值 MLX 内存 |
+| 场景 | 首音延迟 (TTFA) | RTF (`耗时 / 音频时长`，`< 1.0` 快于实时) | 峰值 Metal 内存 | 外部运行时依赖 |
 | --- | ---: | ---: | ---: | ---: |
-| 批量合成（HTTP `/v1/tts`） | ~90 ms | — | **0.34–0.36**（~2.8× 实时） | ~5.7 GB |
-| 流式合成（1.0x，chunk=2） | ~85 ms | **~220 ms** | **0.38–0.40**（~2.5× 实时） | **3.87 GB** |
-| 流式合成（1.2x Apple `AUNewTimePitch`） | ~80 ms | **~220–540 ms** | **0.46–0.62** | **3.87–4.07 GB** |
-| 克隆声音（`tyr` 1.2x 保调） | ~77 ms | ~540 ms | **0.619**（基频 `126.3 Hz` 0 漂移） | 4.07 GB |
+| 批量合成（1.0x） | — | **~0.50**（~2.0× 实时） | **3.07 GB** | **无**（零 `mlx.metallib`） |
+| 流式合成（1.0x，chunk=2） | **~196 ms** | **~0.50**（~2.0× 实时） | **3.07 GB** | **无**（零 `mlx.metallib`） |
 
 ---
 
@@ -108,7 +109,7 @@ make download-8bit
 
 # 1. 零样本中英混读 + 实时播放
 cargo run --release --bin voxcpm -- speak \
-  "你好！这是纯 Rust + Apple MLX 运行的 VoxCPM2 本地语音合成。" \
+  "你好！这是纯 Rust + 原生 Apple Metal 运行的 VoxCPM2 本地语音合成。" \
   --play -o out.wav
 
 # 2. 使用内置声音预设 + 1.2 倍速保调（默认开启 Apple AUNewTimePitch）
@@ -159,13 +160,13 @@ use voxcpm_rs_core::{
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 1. 启动独占 MLX Metal 线程的推理引擎（支持 "8bit" / "4bit" / "bf16" / 本地路径 / HF repo）
+    // 1. 启动独占 Metal 线程的推理引擎（支持 "8bit" / "4bit" / "bf16" / 本地路径 / HF repo）
     let handle = InferenceEngine::spawn("8bit", DEFAULT_QUEUE_CAPACITY).await?;
     let engine = handle.engine(); // 可自由 Clone 分发给多个异步任务
 
     // 2. 构造请求（内置预设 + 1.2x Apple AUNewTimePitch 保调）
     let req = SynthesisRequest::builder()
-        .text("你好！这是从第三方 Rust 程序直接调用的 VoxCPM2 MLX 引擎。")
+        .text("你好！这是从第三方 Rust 程序直接调用的 VoxCPM2 原生 Metal 引擎。")
         .speed(1.2)
         .preserve_pitch(true)
         .seed(42)
@@ -293,9 +294,10 @@ make ci             # lint + test + audit
 
 ## 发布到 crates.io（拓扑顺序）
 
-本工作区按依赖顺序发布以下 3 个 crate（Rust 1.90+ 可直接一条 `cargo publish --workspace` 自动按拓扑顺序发布）：
+本工作区按依赖顺序发布以下 4 个 crate（Rust 1.90+ 可直接一条 `cargo publish --workspace` 自动按拓扑顺序发布）：
 
 ```bash
+cargo publish -p voxcpm-metal-runtime
 cargo publish -p voxcpm-au-timepitch
 cargo publish -p voxcpm-rs-core
 cargo publish -p voxcpm-cli

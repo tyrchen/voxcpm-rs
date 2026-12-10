@@ -77,7 +77,7 @@ pub struct DaemonStartArgs {
     #[arg(long, default_value_t = DEFAULT_QUEUE_CAPACITY)]
     pub queue_capacity: usize,
 
-    /// Unload MLX model weights after being idle for this duration to free unified memory
+    /// Unload Metal model weights after being idle for this duration to free unified memory
     /// (e.g. `30m`, `1h`, `90s`; `0` or `off` to keep loaded forever). The daemon stays alive
     /// and automatically reloads the model on the next synthesis request.
     #[arg(
@@ -720,7 +720,7 @@ async fn show_status() -> Result<()> {
                 out,
                 "Model state    : {}",
                 if health.model_loaded {
-                    "loaded (resident in MLX memory)"
+                    "loaded (resident in Metal unified memory)"
                 } else {
                     "unloaded (idle — auto-reloads on next request)"
                 }

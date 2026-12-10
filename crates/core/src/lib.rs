@@ -1,13 +1,15 @@
-//! Apple Silicon MLX inference engine for VoxCPM2 text-to-speech and voice cloning.
+//! Zero-MLX native Apple Silicon Metal inference engine for VoxCPM2 text-to-speech and voice
+//! cloning (`clade:DES-418`).
 //!
-//! Built directly on `mlx-rs` (`metal` + `accelerate`), `voxcpm-rs-core` supports:
+//! Built directly on AOT-compiled embedded Apple Metal 3/4 NAX shaders (`voxcpm-metal-runtime`),
+//! `voxcpm-rs-core` supports:
 //! - Unified safetensors checkpoints from `mlx-community/VoxCPM2-{8bit,4bit,bf16}` as well as
 //!   custom mixed-precision checkpoints (dynamic per-layer dense/quantized dispatch).
 //! - Zero-shot TTS, natural-language voice design (`(instruct)text`), controllable reference
 //!   cloning, and Ultimate Cloning (audio continuation).
-//! - Low-latency streaming AudioVAE V2 decoding (16 kHz encode / 48 kHz decode).
-//! - Thread-safe async orchestration via [`InferenceEngine`], which pins all MLX Metal GPU
-//!   execution to a single dedicated OS thread.
+//! - Low-latency stateful streaming AudioVAE V2 decoding (16 kHz encode / 48 kHz decode).
+//! - Thread-safe async orchestration via [`InferenceEngine`], which serializes Metal GPU execution
+//!   onto a dedicated worker actor with idle unloading and clean cancellation.
 
 pub mod audio;
 pub mod config;

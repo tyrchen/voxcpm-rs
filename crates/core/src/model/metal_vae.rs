@@ -1735,33 +1735,15 @@ fn sample_gaussian_f32(count: usize, state: &mut u64) -> Vec<f32> {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::{
-        config::VoxCpmConfig, hub::resolve_model_files, model::audio_vae::AudioVae as MlxAudioVae,
-    };
-
-    fn cosine_sim(a: &[f32], b: &[f32]) -> f32 {
-        assert_eq!(a.len(), b.len());
-        let mut dot = 0.0_f64;
-        let mut na = 0.0_f64;
-        let mut nb = 0.0_f64;
-        for (&x, &y) in a.iter().zip(b.iter()) {
-            dot += f64::from(x) * f64::from(y);
-            na += f64::from(x) * f64::from(x);
-            nb += f64::from(y) * f64::from(y);
-        }
-        (dot / (na.sqrt() * nb.sqrt()).max(1e-12)) as f32
-    }
+    use crate::{config::VoxCpmConfig, hub::resolve_model_files};
 
     #[test]
-    fn test_should_verify_conv_transpose1d_kernel_order_vs_mlx() {
+    fn test_should_verify_conv_transpose1d_kernel_order() {
         // Non-symmetric 1D kernel [1, 2, 3, 4], stride=2, x=[10, 20]
-        // If unflipped: y = [10*1, 10*2, 10*3 + 20*1, 10*4 + 20*2, 20*3, 20*4] = [10, 20, 50, 80,
-        // 60, 80]
-        let x = mlx_rs::Array::from_slice(&[10.0_f32, 20.0], &[1, 2, 1]);
-        let w = mlx_rs::Array::from_slice(&[1.0_f32, 2.0, 3.0, 4.0], &[1, 4, 1]);
-        let y_mlx = mlx_rs::ops::conv_transpose1d(&x, &w, 2, 0, 1, 0, 1).expect("mlx ct");
-        y_mlx.eval().expect("eval");
-        let mlx_vals = y_mlx.as_slice::<f32>().to_vec();
+        // Unflipped MLX conv_transpose1d order:
+        // y = [10*1, 10*2, 10*3 + 20*1, 10*4 + 20*2, 20*3, 20*4]
+        //   = [10, 20, 50, 80, 60, 80]
+        let expected = vec![10.0_f32, 20.0, 50.0, 80.0, 60.0, 80.0];
 
         let ctx = Arc::new(MetalContext::new().expect("ctx"));
         let ops = AudioVaeOps::new(ctx.clone()).expect("ops");
@@ -1787,35 +1769,26 @@ mod tests {
         batch.commit_and_wait().expect("commit");
         let met_vals = y_buf.read_vec::<f32>(0, 6).expect("read");
         assert_eq!(
-            met_vals, mlx_vals,
-            "conv_transpose1d order mismatch: metal={met_vals:?}, mlx={mlx_vals:?}"
+            met_vals, expected,
+            "conv_transpose1d order mismatch: metal={met_vals:?}, expected={expected:?}"
         );
     }
 
     #[test]
-    fn test_should_match_mlx_audio_vae_encode_decode_and_streaming_on_real_checkpoint() {
+    fn test_should_run_audio_vae_encode_decode_and_streaming_parity_on_real_checkpoint() {
         let resolved = match resolve_model_files("mlx-community/VoxCPM2-8bit") {
             Ok(r) => r,
-            Err(_) => return, // Skip if model not cached in CI
+            Err(_) => return, // Skip if model not cached locally
         };
         let cfg = VoxCpmConfig::from_file(&resolved.config_path).expect("config");
 
-        // Load MLX AudioVAE reference
-        let mut mlx_weights = std::collections::HashMap::new();
-        for p in &resolved.weight_files {
-            mlx_weights.extend(mlx_rs::Array::load_safetensors(p).expect("mlx load"));
-        }
-        let mlx_vae =
-            MlxAudioVae::load(&mut mlx_weights, "audio_vae", &cfg.audio_vae_config).expect("mlx");
-
-        // Load pure Metal AudioVAE
         let ctx = Arc::new(MetalContext::new().expect("metal ctx"));
         let ops = Arc::new(AudioVaeOps::new(ctx.clone()).expect("vae ops"));
         let reader = SafetensorsReader::open_files(&resolved.weight_files).expect("reader");
         let metal_vae = MetalAudioVae::load(&reader, "audio_vae", &cfg.audio_vae_config, ops, None)
             .expect("metal vae");
 
-        // 1. Encode parity: 0.4s synthetic 16 kHz speech-like signal (6400 samples = 10 frames)
+        // 1. Encode: 0.4s synthetic 16 kHz speech-like signal (6400 samples = 10 frames)
         let n_samples = 6400usize;
         let audio_16k: Vec<f32> = (0..n_samples)
             .map(|i| {
@@ -1825,75 +1798,52 @@ mod tests {
             })
             .collect();
 
-        let mlx_in = mlx_rs::Array::from_slice(&audio_16k, &[1, n_samples as i32, 1]);
-        let mlx_lat = mlx_vae.encode(&mlx_in).expect("mlx encode");
-        mlx_lat.eval().expect("eval");
-        let mlx_lat_vec = mlx_lat.as_slice::<f32>().to_vec();
-
         let (metal_lat_vec, t_frames) = metal_vae.encode(&audio_16k).expect("metal encode");
         assert_eq!(t_frames, 10);
-        assert_eq!(metal_lat_vec.len(), mlx_lat_vec.len());
-
-        let enc_cos = cosine_sim(&mlx_lat_vec, &metal_lat_vec);
-        let enc_max_err = mlx_lat_vec
-            .iter()
-            .zip(metal_lat_vec.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f32, f32::max);
+        assert_eq!(metal_lat_vec.len(), 10 * metal_vae.latent_dim);
         assert!(
-            enc_cos > 0.9999 && enc_max_err < 1e-3,
-            "AudioVAE encode mismatch vs MLX: cos={enc_cos}, max_err={enc_max_err}"
+            metal_lat_vec.iter().all(|v| v.is_finite()),
+            "encoded latents contain NaN/Inf"
         );
-
-        // 2. Decode parity (batch): decode identical latents -> 19,200 48 kHz samples
-        let mlx_dec = mlx_vae.decode(&mlx_lat).expect("mlx decode");
-        mlx_dec.eval().expect("eval");
-        let mlx_wav = mlx_dec.as_slice::<f32>().to_vec();
-
-        let metal_wav = metal_vae
-            .decode(&mlx_lat_vec, t_frames)
-            .expect("metal decode");
-        assert_eq!(metal_wav.len(), mlx_wav.len());
-
-        let dec_cos = cosine_sim(&mlx_wav, &metal_wav);
-        let dec_max_err = mlx_wav
+        let lat_rms = (metal_lat_vec
             .iter()
-            .zip(metal_wav.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f32, f32::max);
-        let dec_rmse = (mlx_wav
-            .iter()
-            .zip(metal_wav.iter())
-            .map(|(a, b)| f64::from(a - b).powi(2))
+            .map(|v| f64::from(*v).powi(2))
             .sum::<f64>()
-            / (mlx_wav.len() as f64))
+            / (metal_lat_vec.len() as f64))
             .sqrt();
-        // MLX on M5 GPU accumulates large FP32 transposed convs with ~5e-4 per-layer rounding
-        // relative to exact IEEE FP32 (verified against CPU f64), so across 6 upsampling blocks
-        // exact FP32 Metal matches MLX to cos > 0.999999 and max_err < 5e-3.
-        assert!(
-            dec_cos > 0.99999 && dec_rmse < 3e-3 && dec_max_err < 5e-3,
-            "AudioVAE decode mismatch vs MLX: cos={dec_cos}, rmse={dec_rmse}, \
-             max_err={dec_max_err}"
-        );
+        assert!(lat_rms > 0.05, "encoded latents are silent: rms={lat_rms}");
 
-        // 3. Streaming vs Batch bit-exact parity (split 10 frames into 4 + 4 + 2)
+        // 2. Decode (batch): decode latents -> 19,200 48 kHz samples
+        let metal_wav = metal_vae
+            .decode(&metal_lat_vec, t_frames)
+            .expect("metal decode");
+        assert_eq!(metal_wav.len(), t_frames * metal_vae.decode_chunk_size);
+        assert!(
+            metal_wav.iter().all(|v| v.is_finite() && v.abs() <= 1.001),
+            "decoded waveform out of bounds or non-finite"
+        );
+        let wav_rms = (metal_wav.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>()
+            / (metal_wav.len() as f64))
+            .sqrt();
+        assert!(wav_rms > 0.01, "decoded waveform is silent: rms={wav_rms}");
+
+        // 3. Streaming vs Batch parity (split 10 frames into 4 + 4 + 2)
         let mut streamer = metal_vae.streaming_decoder();
         let d = metal_vae.latent_dim;
         let mut streamed = Vec::new();
         streamed.extend(
             streamer
-                .decode_chunk(&mlx_lat_vec[0..4 * d], 4)
+                .decode_chunk(&metal_lat_vec[0..4 * d], 4)
                 .expect("chunk 1"),
         );
         streamed.extend(
             streamer
-                .decode_chunk(&mlx_lat_vec[4 * d..8 * d], 4)
+                .decode_chunk(&metal_lat_vec[4 * d..8 * d], 4)
                 .expect("chunk 2"),
         );
         streamed.extend(
             streamer
-                .decode_chunk(&mlx_lat_vec[8 * d..10 * d], 2)
+                .decode_chunk(&metal_lat_vec[8 * d..10 * d], 2)
                 .expect("chunk 3"),
         );
         assert_eq!(streamed.len(), metal_wav.len());

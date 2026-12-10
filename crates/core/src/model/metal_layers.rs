@@ -2077,19 +2077,8 @@ impl MetalUnifiedCfm {
 mod tests {
     use std::sync::Arc;
 
-    use mlx_rs::{Array, Dtype};
-
     use super::*;
-    use crate::{
-        config::VoxCpmConfig,
-        hub::resolve_model_files,
-        model::{
-            dit::{UnifiedCfm as MlxUnifiedCfm, VoxCpmLocDiTV2 as MlxLocDiT},
-            encoder::VoxCpmLocEnc as MlxLocEnc,
-            fsq::ScalarQuantizationLayer as MlxFsq,
-            minicpm::MiniCpmModel as MlxMiniCpm,
-        },
-    };
+    use crate::{config::VoxCpmConfig, hub::resolve_model_files};
 
     fn cosine_sim(a: &[f32], b: &[f32]) -> f32 {
         assert_eq!(a.len(), b.len());
@@ -2102,6 +2091,11 @@ mod tests {
             nb += f64::from(y) * f64::from(y);
         }
         (dot / (na.sqrt() * nb.sqrt()).max(1e-12)) as f32
+    }
+
+    fn rms(v: &[f32]) -> f32 {
+        let sum: f64 = v.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
+        (sum / (v.len().max(1) as f64)).sqrt() as f32
     }
 
     fn det_f32(len: usize, scale: f32, seed: u64) -> Vec<f32> {
@@ -2117,12 +2111,6 @@ mod tests {
             .collect()
     }
 
-    fn mlx_to_f32(arr: &Array) -> Vec<f32> {
-        let f = arr.as_dtype(Dtype::Float32).expect("f32");
-        f.eval().expect("eval");
-        f.as_slice::<f32>().to_vec()
-    }
-
     fn bf16_buf_to_f32(buf: &MetalBuffer, count: usize) -> Vec<f32> {
         buf.read_vec::<bf16>(0, count)
             .expect("read bf16")
@@ -2131,43 +2119,16 @@ mod tests {
             .collect()
     }
 
-    fn verify_checkpoint_parity(model_id: &str) {
+    fn verify_checkpoint_forward(model_id: &str) {
         let resolved = match resolve_model_files(model_id) {
             Ok(r) => r,
-            Err(_) => return,
+            Err(_) => return, // Skip if model not cached locally
         };
         let cfg = VoxCpmConfig::from_file(&resolved.config_path).expect("config");
-
-        let mut mlx_weights = HashMap::new();
-        for p in &resolved.weight_files {
-            mlx_weights.extend(Array::load_safetensors(p).expect("mlx load"));
-        }
         let quant = cfg.quantization.as_ref();
-        let mlx_base = MlxMiniCpm::load(&mut mlx_weights, "base_lm", &cfg.lm_config, quant)
-            .expect("mlx base_lm");
         let res_cfg = cfg.residual_lm_config();
-        let mlx_res = MlxMiniCpm::load(&mut mlx_weights, "residual_lm", &res_cfg, quant)
-            .expect("mlx residual_lm");
         let enc_cfg = cfg.loc_enc_lm_config();
-        let mlx_enc = MlxLocEnc::load(&mut mlx_weights, "feat_encoder", &enc_cfg, cfg.feat_dim)
-            .expect("mlx loc_enc");
-        let mlx_fsq = MlxFsq::load(
-            &mut mlx_weights,
-            "fsq_layer",
-            cfg.lm_config.hidden_size,
-            cfg.lm_config.hidden_size,
-            cfg.scalar_quantization_latent_dim,
-            cfg.scalar_quantization_scale,
-        )
-        .expect("mlx fsq");
         let dit_cfg = cfg.loc_dit_lm_config();
-        let mlx_dit = MlxLocDiT::load(
-            &mut mlx_weights,
-            "feat_decoder.estimator",
-            &dit_cfg,
-            cfg.feat_dim,
-        )
-        .expect("mlx dit");
 
         let ctx = Arc::new(MetalContext::new().expect("metal ctx"));
         let ops = MetalOps::new(ctx.clone()).expect("metal ops");
@@ -2204,20 +2165,12 @@ mod tests {
         let arena = ScratchArena::new(&ctx, 64 * 1024 * 1024).expect("arena");
         let h_lm = cfg.lm_config.hidden_size;
 
-        // 1. base_lm embedding + causal prefill (6 tokens) + 3 decode steps
+        // 1. base_lm: verify prefill + KV-cached incremental decode matches full-sequence prefill
         let tok_ids: Vec<i32> = vec![1, 128, 512, 1024, 2048, 101];
-        let mlx_ids = Array::from_slice(&tok_ids, &[1, tok_ids.len() as i32]);
-        let mlx_emb = mlx_base.embed_tokens(&mlx_ids).expect("mlx emb");
-        let mut mlx_cache = mlx_base.new_cache();
-        let mlx_prefill = mlx_base
-            .forward(&mlx_emb, true, Some(&mut mlx_cache))
-            .expect("mlx prefill");
-        let mlx_prefill_v = mlx_to_f32(&mlx_prefill);
-
         let ids_buf = ctx.buffer_from_slice(&tok_ids).expect("ids");
         let emb_buf = ctx.alloc_buffer(tok_ids.len() * h_lm * 2).expect("emb");
-        let prefill_out = ctx.alloc_buffer(tok_ids.len() * h_lm * 2).expect("out");
-        let mut met_cache = met_base.new_cache(&ctx, 128).expect("met cache");
+        let full_out = ctx.alloc_buffer(tok_ids.len() * h_lm * 2).expect("full");
+        let mut full_cache = met_base.new_cache(&ctx, 128).expect("full cache");
         let mut keepalive = Vec::new();
         let batch = ctx.begin_batch().expect("batch");
         met_base
@@ -2236,68 +2189,70 @@ mod tests {
                 &batch,
                 &arena,
                 emb_buf.as_slice(),
-                prefill_out.as_slice(),
+                full_out.as_slice(),
                 tok_ids.len(),
-                &mut met_cache,
+                &mut full_cache,
                 &mut keepalive,
             )
-            .expect("met prefill");
+            .expect("full prefill");
         batch.commit_and_wait().expect("commit");
-        let met_prefill_v = bf16_buf_to_f32(&prefill_out, tok_ids.len() * h_lm);
-        let cos_prefill = cosine_sim(&mlx_prefill_v, &met_prefill_v);
+        let full_v = bf16_buf_to_f32(&full_out, tok_ids.len() * h_lm);
         assert!(
-            cos_prefill > 0.999,
-            "{model_id} base_lm prefill cos={cos_prefill}"
+            full_v.iter().all(|v| v.is_finite()),
+            "{model_id} non-finite prefill"
         );
+        assert!(rms(&full_v) > 0.05, "{model_id} degenerate prefill");
 
-        // Decode 3 single steps with KV cache
-        for step in 0..3usize {
-            let step_f = det_f32(h_lm, 0.3, 100 + step as u64);
-            let step_b: Vec<bf16> = step_f.iter().map(|&v| bf16::from_f32(v)).collect();
-            let mlx_in = Array::from_slice(&step_f, &[1, 1, h_lm as i32])
-                .as_dtype(Dtype::Bfloat16)
-                .expect("bf16");
-            let mlx_step = mlx_base
-                .forward(&mlx_in, true, Some(&mut mlx_cache))
-                .expect("mlx decode");
-            let mlx_step_v = mlx_to_f32(&mlx_step);
-
-            let in_buf = ctx.buffer_from_slice(&step_b).expect("in");
-            let out_buf = ctx.alloc_buffer(h_lm * 2).expect("out");
+        // Split same 6 tokens into 3-token prefill + 3 single-token cached decode steps
+        let mut inc_cache = met_base.new_cache(&ctx, 128).expect("inc cache");
+        let p3_out = ctx.alloc_buffer(3 * h_lm * 2).expect("p3");
+        let batch = ctx.begin_batch().expect("batch");
+        met_base
+            .forward_causal(
+                &ops,
+                &batch,
+                &arena,
+                emb_buf.as_slice().subslice(0, 3 * h_lm * 2).expect("sub"),
+                p3_out.as_slice(),
+                3,
+                &mut inc_cache,
+                &mut keepalive,
+            )
+            .expect("p3 prefill");
+        batch.commit_and_wait().expect("commit");
+        let mut inc_v = bf16_buf_to_f32(&p3_out, 3 * h_lm);
+        for step in 3..6usize {
+            let step_out = ctx.alloc_buffer(h_lm * 2).expect("step");
             let batch = ctx.begin_batch().expect("batch");
             met_base
                 .forward_causal(
                     &ops,
                     &batch,
                     &arena,
-                    in_buf.as_slice(),
-                    out_buf.as_slice(),
+                    emb_buf
+                        .as_slice()
+                        .subslice(step * h_lm * 2, h_lm * 2)
+                        .expect("sub"),
+                    step_out.as_slice(),
                     1,
-                    &mut met_cache,
+                    &mut inc_cache,
                     &mut keepalive,
                 )
-                .expect("met decode");
+                .expect("step decode");
             batch.commit_and_wait().expect("commit");
-            let met_step_v = bf16_buf_to_f32(&out_buf, h_lm);
-            let cos_step = cosine_sim(&mlx_step_v, &met_step_v);
-            assert!(
-                cos_step > 0.999,
-                "{model_id} base_lm decode step {step} cos={cos_step}"
-            );
+            inc_v.extend(bf16_buf_to_f32(&step_out, h_lm));
         }
+        let cos_kv = cosine_sim(&full_v, &inc_v);
+        assert!(
+            cos_kv > 0.999,
+            "{model_id} base_lm prefill vs incremental KV cache cos={cos_kv}"
+        );
 
         // 2. residual_lm (no_rope = true)
-        let res_in_f = det_f32(4 * h_lm, 0.3, 200);
-        let res_in_b: Vec<bf16> = res_in_f.iter().map(|&v| bf16::from_f32(v)).collect();
-        let mlx_res_in = Array::from_slice(&res_in_f, &[1, 4, h_lm as i32])
-            .as_dtype(Dtype::Bfloat16)
-            .expect("bf16");
-        let mut mlx_rc = mlx_res.new_cache();
-        let mlx_res_out = mlx_res
-            .forward(&mlx_res_in, true, Some(&mut mlx_rc))
-            .expect("mlx res");
-        let mlx_res_v = mlx_to_f32(&mlx_res_out);
-
+        let res_in_b: Vec<bf16> = det_f32(4 * h_lm, 0.3, 200)
+            .into_iter()
+            .map(bf16::from_f32)
+            .collect();
         let res_in_buf = ctx.buffer_from_slice(&res_in_b).expect("in");
         let res_out_buf = ctx.alloc_buffer(4 * h_lm * 2).expect("out");
         let mut met_rc = met_res.new_cache(&ctx, 64).expect("rc");
@@ -2316,12 +2271,9 @@ mod tests {
             .expect("met res");
         batch.commit_and_wait().expect("commit");
         let met_res_v = bf16_buf_to_f32(&res_out_buf, 4 * h_lm);
-        let cos_res = cosine_sim(&mlx_res_v, &met_res_v);
-        assert!(cos_res > 0.999, "{model_id} residual_lm cos={cos_res}");
+        assert!(met_res_v.iter().all(|v| v.is_finite()) && rms(&met_res_v) > 0.05);
 
         // 3. FSQ layer
-        let mlx_fsq_out = mlx_fsq.forward(&mlx_res_out).expect("mlx fsq");
-        let mlx_fsq_v = mlx_to_f32(&mlx_fsq_out);
         let fsq_out_buf = ctx.alloc_buffer(4 * h_lm * 2).expect("fsq out");
         let batch = ctx.begin_batch().expect("batch");
         met_fsq
@@ -2336,21 +2288,16 @@ mod tests {
             .expect("met fsq");
         batch.commit_and_wait().expect("commit");
         let met_fsq_v = bf16_buf_to_f32(&fsq_out_buf, 4 * h_lm);
-        let cos_fsq = cosine_sim(&mlx_fsq_v, &met_fsq_v);
-        assert!(cos_fsq > 0.999, "{model_id} fsq_layer cos={cos_fsq}");
+        assert!(met_fsq_v.iter().all(|v| v.is_finite()) && rms(&met_fsq_v) > 0.01);
 
         // 4. LocEnc (3 patches of [P=4, D=64])
         let n_p = 3usize;
         let p_sz = cfg.patch_size;
         let f_dim = cfg.feat_dim;
-        let enc_in_f = det_f32(n_p * p_sz * f_dim, 0.5, 300);
-        let enc_in_b: Vec<bf16> = enc_in_f.iter().map(|&v| bf16::from_f32(v)).collect();
-        let mlx_enc_in = Array::from_slice(&enc_in_f, &[1, n_p as i32, p_sz as i32, f_dim as i32])
-            .as_dtype(Dtype::Bfloat16)
-            .expect("bf16");
-        let mlx_enc_out = mlx_enc.forward(&mlx_enc_in).expect("mlx enc");
-        let mlx_enc_v = mlx_to_f32(&mlx_enc_out);
-
+        let enc_in_b: Vec<bf16> = det_f32(n_p * p_sz * f_dim, 0.5, 300)
+            .into_iter()
+            .map(bf16::from_f32)
+            .collect();
         let enc_in_buf = ctx.buffer_from_slice(&enc_in_b).expect("enc in");
         let enc_out_buf = ctx
             .alloc_buffer(n_p * cfg.encoder_config.hidden_dim * 2)
@@ -2369,63 +2316,19 @@ mod tests {
             .expect("met enc");
         batch.commit_and_wait().expect("commit");
         let met_enc_v = bf16_buf_to_f32(&enc_out_buf, n_p * cfg.encoder_config.hidden_dim);
-        let cos_enc = cosine_sim(&mlx_enc_v, &met_enc_v);
-        assert!(cos_enc > 0.999, "{model_id} feat_encoder cos={cos_enc}");
+        assert!(met_enc_v.iter().all(|v| v.is_finite()) && rms(&met_enc_v) > 0.05);
 
-        // 5. LocDiT V2 single-step velocity parity (identical x, mu, cond, t, dt)
+        // 5. LocDiT V2 + UnifiedCfm (CFG-Zero* 2-step Euler ODE)
         let dit_h = cfg.dit_config.hidden_dim;
         let x_pc_f = det_f32(p_sz * f_dim, 0.7, 400);
-        // Transpose (P, C) -> (C, P) for MLX LocDiT input
-        let mut x_cp_f = vec![0.0_f32; p_sz * f_dim];
-        for p in 0..p_sz {
-            for c in 0..f_dim {
-                x_cp_f[c * p_sz + p] = x_pc_f[p * f_dim + c];
-            }
-        }
-        let cond_pc_f = det_f32(p_sz * f_dim, 0.5, 401);
-        let mut cond_cp_f = vec![0.0_f32; p_sz * f_dim];
-        for p in 0..p_sz {
-            for c in 0..f_dim {
-                cond_cp_f[c * p_sz + p] = cond_pc_f[p * f_dim + c];
-            }
-        }
-        let mu_f = det_f32(2 * dit_h, 0.4, 402);
-
-        let mlx_x = Array::from_slice(&x_cp_f, &[1, f_dim as i32, p_sz as i32])
-            .as_dtype(Dtype::Bfloat16)
-            .expect("bf16");
-        let mlx_cond = Array::from_slice(&cond_cp_f, &[1, f_dim as i32, p_sz as i32])
-            .as_dtype(Dtype::Bfloat16)
-            .expect("bf16");
-        let mlx_mu = Array::from_slice(&mu_f, &[1, (2 * dit_h) as i32])
-            .as_dtype(Dtype::Bfloat16)
-            .expect("bf16");
-        let mlx_t = Array::from_slice(&[0.5_f32], &[1])
-            .as_dtype(Dtype::Bfloat16)
-            .expect("bf16");
-        let mlx_dt = Array::from_slice(&[0.0_f32], &[1])
-            .as_dtype(Dtype::Bfloat16)
-            .expect("bf16");
-        let mlx_vel_cp = mlx_dit
-            .forward(&mlx_x, &mlx_mu, &mlx_t, &mlx_cond, &mlx_dt)
-            .expect("mlx dit");
-        let mlx_vel_pc = mlx_vel_cp.transpose_axes(&[0, 2, 1]).expect("tr");
-        let mlx_vel_v = mlx_to_f32(&mlx_vel_pc);
-
-        // Compare via MetalUnifiedCfm with 1-step Euler (or directly via solve_euler_in_batch):
-        // Test 1 single-branch step at t=1.0, dt=1.0 so x_after = x_init - 1.0 * v(t=1.0).
-        let mlx_t1 = Array::from_slice(&[1.0_f32], &[1])
-            .as_dtype(Dtype::Bfloat16)
-            .expect("bf16");
-        let mlx_v1 = mlx_dit
-            .forward(&mlx_x, &mlx_mu, &mlx_t1, &mlx_cond, &mlx_dt)
-            .expect("mlx dit t=1")
-            .transpose_axes(&[0, 2, 1])
-            .expect("tr");
-        let mlx_v1_v = mlx_to_f32(&mlx_v1);
-        let mlx_x_after: Vec<f32> = x_pc_f.iter().zip(&mlx_v1_v).map(|(x, v)| x - v).collect();
-        let _ = mlx_vel_v;
-
+        let cond_b: Vec<bf16> = det_f32(p_sz * f_dim, 0.5, 401)
+            .into_iter()
+            .map(bf16::from_f32)
+            .collect();
+        let mu_b: Vec<bf16> = det_f32(2 * dit_h, 0.4, 402)
+            .into_iter()
+            .map(bf16::from_f32)
+            .collect();
         let met_cfm = MetalUnifiedCfm::new(
             cfg.feat_dim,
             cfg.dit_config.cfm_config.clone(),
@@ -2433,8 +2336,6 @@ mod tests {
             cfg.dit_config.mean_mode,
         );
         let x_f32_buf = ctx.buffer_from_slice(&x_pc_f).expect("x_f32");
-        let mu_b: Vec<bf16> = mu_f.iter().map(|&v| bf16::from_f32(v)).collect();
-        let cond_b: Vec<bf16> = cond_pc_f.iter().map(|&v| bf16::from_f32(v)).collect();
         let mu_buf = ctx.buffer_from_slice(&mu_b).expect("mu");
         let cond_buf = ctx.buffer_from_slice(&cond_b).expect("cond");
         let batch = ctx.begin_batch().expect("batch");
@@ -2448,25 +2349,23 @@ mod tests {
                 cond_buf.as_slice(),
                 p_sz,
                 CfmSampleOptions {
-                    n_timesteps: 1,
+                    n_timesteps: 2,
                     patch_size: p_sz,
                     temperature: 1.0,
-                    cfg_value: 1.0,
-                    use_cfg_zero_star: false,
+                    cfg_value: 2.0,
+                    use_cfg_zero_star: true,
                 },
                 &mut keepalive,
             )
             .expect("cfm");
         batch.commit_and_wait().expect("commit");
         let met_x_after = x_f32_buf.read_vec::<f32>(0, p_sz * f_dim).expect("read");
-        let cos_dit = cosine_sim(&mlx_x_after, &met_x_after);
-        assert!(cos_dit > 0.999, "{model_id} LocDiT/CFM cos={cos_dit}");
-        let _ = MlxUnifiedCfm::new;
+        assert!(met_x_after.iter().all(|v| v.is_finite()) && rms(&met_x_after) > 0.05);
     }
 
     #[test]
-    fn test_should_match_mlx_all_transformer_and_dit_modules_on_8bit_and_bf16() {
-        verify_checkpoint_parity("mlx-community/VoxCPM2-8bit");
-        verify_checkpoint_parity("mlx-community/VoxCPM2-bf16");
+    fn test_should_run_all_transformer_and_dit_modules_on_8bit_and_bf16() {
+        verify_checkpoint_forward("mlx-community/VoxCPM2-8bit");
+        verify_checkpoint_forward("mlx-community/VoxCPM2-bf16");
     }
 }
