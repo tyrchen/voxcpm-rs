@@ -44,6 +44,8 @@ pub struct MetalOps {
     transpose_3d_12_bf16: Pso,
     f32_euler_step: Pso,
     cfm_cfg_euler_step: Pso,
+    assemble_dit_tokens_bf16: Pso,
+    slice_seq_tail_bf16: Pso,
     apply_rope_bf16: Pso,
     kv_cache_write_bf16: Pso,
     sdpa_causal_gqa_bf16: Pso,
@@ -107,6 +109,8 @@ impl MetalOps {
             transpose_3d_12_bf16: ctx.pipeline("transpose_3d_12_bf16")?,
             f32_euler_step: ctx.pipeline("f32_euler_step")?,
             cfm_cfg_euler_step: ctx.pipeline("cfm_cfg_euler_step")?,
+            assemble_dit_tokens_bf16: ctx.pipeline("assemble_dit_tokens_bf16")?,
+            slice_seq_tail_bf16: ctx.pipeline("slice_seq_tail_bf16")?,
             apply_rope_bf16: ctx.pipeline("apply_rope_bf16")?,
             kv_cache_write_bf16: ctx.pipeline("kv_cache_write_bf16")?,
             sdpa_causal_gqa_bf16: ctx.pipeline("sdpa_causal_gqa_bf16")?,
@@ -283,7 +287,7 @@ impl MetalOps {
     pub fn add_lora(
         &self,
         batch: &CommandBatch,
-        arena: &mut ScratchArena,
+        arena: &ScratchArena,
         x: BufferSlice<'_>,
         lora: &LoraWeights,
         y: BufferSlice<'_>,
@@ -292,15 +296,10 @@ impl MetalOps {
         let mark = arena.mark();
         let h_bytes = checked_bf16_bytes("lora.h", m, lora.rank)?;
         let d_bytes = checked_bf16_bytes("lora.delta", m, lora.out_features)?;
-        let h_off = arena.alloc(h_bytes)?;
-        let d_off = arena.alloc(d_bytes)?;
+        let h_slice = arena.alloc_slice(h_bytes)?;
+        let d_slice = arena.alloc_slice(d_bytes)?;
 
         // Down-projection: h[m, rank] = x[m, in] @ A[rank, in]^T
-        let h_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: h_off,
-            len: h_bytes,
-        };
         self.bf16_linear_raw(
             batch,
             x,
@@ -313,11 +312,6 @@ impl MetalOps {
         )?;
 
         // Up-projection: delta[m, out] = h[m, rank] @ B[out, rank]^T
-        let d_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: d_off,
-            len: d_bytes,
-        };
         self.bf16_linear_raw(
             batch,
             h_slice,
@@ -945,6 +939,91 @@ impl MetalOps {
         batch_enc.set_bytes(5, &dt);
         batch_enc.set_bytes(6, &zs_u);
         batch_enc.dispatch_threadgroups((batch, 1, 1), (256, 1, 1));
+        Ok(())
+    }
+
+    /// Assembles `LocDiT V2` input sequence `[batch, num_mu + 1 + prefix_len + x_len, hidden]`.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Shape`] on bounds mismatch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn assemble_dit_tokens_bf16(
+        &self,
+        batch_enc: &CommandBatch,
+        mu: BufferSlice<'_>,
+        t_comb: BufferSlice<'_>,
+        cond_proj: BufferSlice<'_>,
+        x_proj: BufferSlice<'_>,
+        dst: BufferSlice<'_>,
+        batch: usize,
+        num_mu: usize,
+        prefix_len: usize,
+        x_len: usize,
+        hidden: usize,
+    ) -> Result<(), MetalError> {
+        let total = num_mu + 1 + prefix_len + x_len;
+        check_bf16_bounds("dit_asm.mu", mu, num_mu, hidden)?;
+        check_bf16_bounds("dit_asm.t", t_comb, 1, hidden)?;
+        check_bf16_bounds("dit_asm.cond", cond_proj, prefix_len, hidden)?;
+        check_bf16_bounds("dit_asm.x", x_proj, x_len, hidden)?;
+        check_bf16_bounds("dit_asm.dst", dst, batch * total, hidden)?;
+        let b_u = to_u32("dit_asm.batch", batch)?;
+        let nm_u = to_u32("dit_asm.num_mu", num_mu)?;
+        let pl_u = to_u32("dit_asm.prefix_len", prefix_len)?;
+        let xl_u = to_u32("dit_asm.x_len", x_len)?;
+        let h_u = to_u32("dit_asm.hidden", hidden)?;
+        batch_enc.set_pipeline(&self.assemble_dit_tokens_bf16);
+        batch_enc.set_slice(0, mu);
+        batch_enc.set_slice(1, t_comb);
+        batch_enc.set_slice(2, cond_proj);
+        batch_enc.set_slice(3, x_proj);
+        batch_enc.set_slice(4, dst);
+        batch_enc.set_bytes(5, &b_u);
+        batch_enc.set_bytes(6, &nm_u);
+        batch_enc.set_bytes(7, &pl_u);
+        batch_enc.set_bytes(8, &xl_u);
+        batch_enc.set_bytes(9, &h_u);
+        batch_enc.dispatch_threads((hidden, total, batch), (64, 4, 1));
+        Ok(())
+    }
+
+    /// Slices `[start_pos .. start_pos + take_len)` per batch item from `[batch, seq_len, hidden]`.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Shape`] on bounds mismatch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slice_seq_tail_bf16(
+        &self,
+        batch_enc: &CommandBatch,
+        src: BufferSlice<'_>,
+        dst: BufferSlice<'_>,
+        batch: usize,
+        seq_len: usize,
+        start_pos: usize,
+        take_len: usize,
+        hidden: usize,
+    ) -> Result<(), MetalError> {
+        if start_pos + take_len > seq_len {
+            return Err(MetalError::Shape(format!(
+                "slice_seq_tail out of bounds: {start_pos}+{take_len} > {seq_len}"
+            )));
+        }
+        check_bf16_bounds("slice_tail.src", src, batch * seq_len, hidden)?;
+        check_bf16_bounds("slice_tail.dst", dst, batch * take_len, hidden)?;
+        let b_u = to_u32("slice_tail.batch", batch)?;
+        let l_u = to_u32("slice_tail.seq_len", seq_len)?;
+        let s_u = to_u32("slice_tail.start_pos", start_pos)?;
+        let t_u = to_u32("slice_tail.take_len", take_len)?;
+        let h_u = to_u32("slice_tail.hidden", hidden)?;
+        batch_enc.set_pipeline(&self.slice_seq_tail_bf16);
+        batch_enc.set_slice(0, src);
+        batch_enc.set_slice(1, dst);
+        batch_enc.set_bytes(2, &b_u);
+        batch_enc.set_bytes(3, &l_u);
+        batch_enc.set_bytes(4, &s_u);
+        batch_enc.set_bytes(5, &t_u);
+        batch_enc.set_bytes(6, &h_u);
+        batch_enc.dispatch_threads((hidden, take_len, batch), (64, 4, 1));
         Ok(())
     }
 
@@ -1629,11 +1708,11 @@ mod tests {
             out_features: out_f,
             scale: 2.0,
         };
-        let mut arena = ScratchArena::new(&ctx, 1024 * 1024).expect("arena");
+        let arena = ScratchArena::new(&ctx, 1024 * 1024).expect("arena");
         let batch = ctx.begin_batch().expect("batch");
         ops.add_lora(
             &batch,
-            &mut arena,
+            &arena,
             lx_buf.as_slice(),
             &lora,
             ly_buf.as_slice(),

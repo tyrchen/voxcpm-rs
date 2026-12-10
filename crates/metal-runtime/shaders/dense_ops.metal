@@ -1010,3 +1010,62 @@ kernel void cfm_cfg_euler_step(
         xb[i] = fma(-dt, guided, xb[i]);
     }
 }
+
+/// Assembles `LocDiT V2` input sequence `[B, num_mu + 1 + prefix_len + x_len, H]` in BF16:
+/// - For `b == 0` (positive / single branch): `[mu[0..num_mu], t_comb, cond[0..prefix], x[0..x_len]]`
+/// - For `b == 1` (CFG negative branch):      `[0..0,          t_comb, cond[0..prefix], x[0..x_len]]`
+/// Grid: `(H, total_seq, B)`.
+kernel void assemble_dit_tokens_bf16(
+    device const bfloat* mu [[buffer(0)]],
+    device const bfloat* t_comb [[buffer(1)]],
+    device const bfloat* cond_proj [[buffer(2)]],
+    device const bfloat* x_proj [[buffer(3)]],
+    device bfloat* dst [[buffer(4)]],
+    constant uint& batch [[buffer(5)]],
+    constant uint& num_mu [[buffer(6)]],
+    constant uint& prefix_len [[buffer(7)]],
+    constant uint& x_len [[buffer(8)]],
+    constant uint& hidden [[buffer(9)]],
+    uint3 gid [[thread_position_in_grid]]
+) {
+    uint h = gid.x;
+    uint pos = gid.y;
+    uint b = gid.z;
+    uint total = num_mu + 1 + prefix_len + x_len;
+    if (h >= hidden || pos >= total || b >= batch) return;
+
+    ulong out_idx = ((ulong)b * (ulong)total + (ulong)pos) * (ulong)hidden + (ulong)h;
+    if (pos < num_mu) {
+        dst[out_idx] = (b == 0) ? mu[(ulong)pos * (ulong)hidden + (ulong)h] : bfloat(0.0f);
+    } else if (pos == num_mu) {
+        dst[out_idx] = t_comb[h];
+    } else if (pos < num_mu + 1 + prefix_len) {
+        uint p = pos - (num_mu + 1);
+        dst[out_idx] = cond_proj[(ulong)p * (ulong)hidden + (ulong)h];
+    } else {
+        uint p = pos - (num_mu + 1 + prefix_len);
+        dst[out_idx] = x_proj[(ulong)p * (ulong)hidden + (ulong)h];
+    }
+}
+
+/// Slices trailing positions `[start_pos .. start_pos + take_len)` from each batch item of
+/// `src[B, seq_len, H]` -> `dst[B, take_len, H]`.
+/// Grid: `(H, take_len, B)`.
+kernel void slice_seq_tail_bf16(
+    device const bfloat* src [[buffer(0)]],
+    device bfloat* dst [[buffer(1)]],
+    constant uint& batch [[buffer(2)]],
+    constant uint& seq_len [[buffer(3)]],
+    constant uint& start_pos [[buffer(4)]],
+    constant uint& take_len [[buffer(5)]],
+    constant uint& hidden [[buffer(6)]],
+    uint3 gid [[thread_position_in_grid]]
+) {
+    uint h = gid.x;
+    uint p = gid.y;
+    uint b = gid.z;
+    if (h >= hidden || p >= take_len || b >= batch) return;
+    ulong src_idx = ((ulong)b * (ulong)seq_len + (ulong)(start_pos + p)) * (ulong)hidden + (ulong)h;
+    ulong dst_idx = ((ulong)b * (ulong)take_len + (ulong)p) * (ulong)hidden + (ulong)h;
+    dst[dst_idx] = src[src_idx];
+}

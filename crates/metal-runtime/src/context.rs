@@ -1,7 +1,15 @@
 //! Core `objc2-metal` wrappers: [`MetalContext`], [`MetalResidencySet`], [`MetalBuffer`],
 //! [`BufferSlice`], [`ScratchArena`], and single-command-buffer [`CommandBatch`].
 
-use std::{collections::HashMap, ffi::c_void, ptr::NonNull, sync::Mutex};
+use std::{
+    collections::HashMap,
+    ffi::c_void,
+    ptr::NonNull,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use dispatch2::DispatchData;
 use objc2::{rc::Retained, runtime::ProtocolObject, sel};
@@ -572,10 +580,13 @@ impl<'a> BufferSlice<'a> {
 }
 
 /// Pre-allocated bump-reset scratch arena inside a single `MTLBuffer` (zero runtime allocations).
+///
+/// Uses an interior atomic bump cursor so multiple [`BufferSlice`] views into the same fixed
+/// backing buffer can coexist cleanly across nested layer dispatches without reallocating.
 #[derive(Debug)]
 pub struct ScratchArena {
     buf: MetalBuffer,
-    cursor: usize,
+    cursor: AtomicUsize,
 }
 
 impl ScratchArena {
@@ -586,32 +597,33 @@ impl ScratchArena {
     pub fn new(ctx: &MetalContext, byte_len: usize) -> Result<Self, MetalError> {
         Ok(Self {
             buf: ctx.alloc_buffer(byte_len)?,
-            cursor: 0,
+            cursor: AtomicUsize::new(0),
         })
     }
 
     /// Resets the bump cursor to 0 without freeing or reallocating GPU memory.
-    pub fn reset(&mut self) {
-        self.cursor = 0;
+    pub fn reset(&self) {
+        self.cursor.store(0, Ordering::Relaxed);
     }
 
     /// Current cursor offset (for scoped save/restore).
     #[must_use]
-    pub const fn mark(&self) -> usize {
-        self.cursor
+    pub fn mark(&self) -> usize {
+        self.cursor.load(Ordering::Relaxed)
     }
 
     /// Restores the bump cursor to a previously saved mark.
-    pub fn restore(&mut self, mark: usize) {
-        self.cursor = mark;
+    pub fn restore(&self, mark: usize) {
+        self.cursor.store(mark, Ordering::Relaxed);
     }
 
     /// Allocates a 256-byte-aligned region of `byte_len` bytes and returns its byte offset.
     ///
     /// # Errors
     /// Returns [`MetalError::Shape`] if the arena capacity would be exceeded.
-    pub fn alloc(&mut self, byte_len: usize) -> Result<usize, MetalError> {
-        let aligned = (self.cursor + 255) & !255;
+    pub fn alloc(&self, byte_len: usize) -> Result<usize, MetalError> {
+        let cur = self.cursor.load(Ordering::Relaxed);
+        let aligned = (cur + 255) & !255;
         let end = aligned
             .checked_add(byte_len.max(16))
             .ok_or_else(|| MetalError::Shape("ScratchArena offset overflow".to_owned()))?;
@@ -621,8 +633,21 @@ impl ScratchArena {
                 self.buf.byte_len()
             )));
         }
-        self.cursor = end;
+        self.cursor.store(end, Ordering::Relaxed);
         Ok(aligned)
+    }
+
+    /// Allocates a 256-byte-aligned [`BufferSlice`] of `byte_len` bytes directly from the arena.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Shape`] if the arena capacity would be exceeded.
+    pub fn alloc_slice(&self, byte_len: usize) -> Result<BufferSlice<'_>, MetalError> {
+        let offset = self.alloc(byte_len)?;
+        Ok(BufferSlice {
+            buffer: &self.buf,
+            offset,
+            len: byte_len,
+        })
     }
 
     /// Builds a [`BufferSlice`] for a previously allocated `(offset, byte_len)` pair.
