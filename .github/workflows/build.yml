@@ -45,6 +45,17 @@ jobs:
         run: cargo test --workspace --all-features --doc
       - name: Check dependencies (advisories, licenses, bans, sources)
         run: cargo deny check
+      - name: Build macOS Apple Silicon release binary
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PKG="voxcpm-${TAG}-aarch64-apple-darwin"
+          cargo build --release --locked --bin voxcpm
+          mkdir -p "dist/${PKG}"
+          cp target/release/voxcpm "dist/${PKG}/voxcpm"
+          cp LICENSE.md README.md README.zh-CN.md "dist/${PKG}/"
+          chmod +x "dist/${PKG}/voxcpm"
+          (cd dist && tar -czf "${PKG}.tar.gz" "${PKG}" && shasum -a 256 "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256")
       - name: Install git-cliff
         if: startsWith(github.ref, 'refs/tags/')
         uses: taiki-e/install-action@v2
@@ -58,3 +69,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         with:
           body_path: CHANGES.md
+          files: |
+            dist/voxcpm-*-aarch64-apple-darwin.tar.gz
+            dist/voxcpm-*-aarch64-apple-darwin.tar.gz.sha256

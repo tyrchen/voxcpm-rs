@@ -74,6 +74,34 @@ check-agent-sync:
 		exit 1; \
 	}
 
+VERSION := $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' apps/cli/Cargo.toml | head -n 1)
+RELEASE_TAG := v$(VERSION)
+RELEASE_PKG := voxcpm-$(RELEASE_TAG)-aarch64-apple-darwin
+
+package-macos:
+	@cargo build --release --locked --bin voxcpm
+	@BIN_PATH=$$(cargo metadata --format-version=1 --no-deps | python3 -c "import json,sys,os; print(os.path.join(json.load(sys.stdin)['target_directory'], 'release', 'voxcpm'))"); \
+	rm -rf "dist/$(RELEASE_PKG)" "dist/$(RELEASE_PKG).tar.gz" "dist/$(RELEASE_PKG).tar.gz.sha256"; \
+	mkdir -p "dist/$(RELEASE_PKG)"; \
+	cp "$$BIN_PATH" "dist/$(RELEASE_PKG)/voxcpm"; \
+	cp LICENSE.md README.md README.zh-CN.md "dist/$(RELEASE_PKG)/"; \
+	chmod +x "dist/$(RELEASE_PKG)/voxcpm"; \
+	(cd dist && tar -czf "$(RELEASE_PKG).tar.gz" "$(RELEASE_PKG)" && shasum -a 256 "$(RELEASE_PKG).tar.gz" > "$(RELEASE_PKG).tar.gz.sha256"); \
+	ls -lh "dist/$(RELEASE_PKG).tar.gz" "dist/$(RELEASE_PKG).tar.gz.sha256"
+
+publish-release: package-macos
+	@git diff --quiet || { echo "Working tree is dirty; commit changes before publishing a release." >&2; exit 1; }
+	@git rev-parse "$(RELEASE_TAG)" >/dev/null 2>&1 && { echo "Tag $(RELEASE_TAG) already exists; bump version first." >&2; exit 1; } || true
+	@git tag -a "$(RELEASE_TAG)" -m "Release $(RELEASE_TAG)"
+	@git push origin "$(RELEASE_TAG)"
+	@gh release create "$(RELEASE_TAG)" \
+		"dist/$(RELEASE_PKG).tar.gz" \
+		"dist/$(RELEASE_PKG).tar.gz.sha256" \
+		--title "$(RELEASE_TAG)" \
+		--generate-notes
+	@gh api "repos/tyrchen/voxcpm-rs/releases?per_page=10" > docs/releases.json
+	@echo "Published $(RELEASE_TAG) and refreshed docs/releases.json"
+
 release:
 	@cargo release tag --execute
 	@git cliff -o CHANGELOG.md
@@ -84,4 +112,4 @@ release:
 update-submodule:
 	@git submodule update --init --recursive --remote
 
-.PHONY: build build-release download-8bit download-4bit info serve daemon-start daemon-stop daemon-status daemon-logs check fmt lint test audit ci doc-backend check-agent-sync release update-submodule
+.PHONY: build build-release download-8bit download-4bit info serve daemon-start daemon-stop daemon-status daemon-logs check fmt lint test audit ci doc-backend check-agent-sync package-macos publish-release release update-submodule

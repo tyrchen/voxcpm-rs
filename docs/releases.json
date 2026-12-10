@@ -1,0 +1,21 @@
+[
+  {
+    "tag_name": "v0.3.0",
+    "name": "v0.3.0 — Zero-MLX Native Apple Metal 3/4 NAX Engine",
+    "published_at": "2026-12-10T03:37:40Z",
+    "html_url": "https://github.com/tyrchen/voxcpm-rs/releases/tag/v0.3.0",
+    "body": "## Highlights\n\n- **Zero-MLX Native Apple Metal Engine**: Replaced `mlx-rs` / `mlx-sys` completely with a pure-Rust + AOT-compiled Metal 3 / Metal 4 NAX runtime (`voxcpm-metal-runtime`).\n- **Single Self-Contained macOS Binary**: 22 MB Apple Silicon executable with embedded 240 KiB AOT `.metallib` — zero Python, zero PyTorch, zero external `mlx.metallib`.\n- **Low Latency & Fast Throughput (Apple M5 Pro, `VoxCPM2-8bit`)**:\n  - Streaming TTFA: **~196–220 ms**\n  - Real-Time Factor (RTF): **0.48–0.52** (~2× faster than real-time)\n  - Peak Unified Memory: **~3.1–3.3 GB**\n- **Full AudioVAE V2 + Transformer / LocDiT / CFM / LoRA**: Stateful streaming 48 kHz AudioVAE V2, FP32 Euler ODE with CFG-Zero\\*, runtime LoRA hot-swap, and Apple native `AUNewTimePitch` preserve-pitch time-stretching.\n\n## Quick Install (macOS Apple Silicon)\n\n```bash\ncurl -fsSL https://github.com/tyrchen/voxcpm-rs/releases/download/v0.3.0/voxcpm-v0.3.0-aarch64-apple-darwin.tar.gz | tar -xz\nsudo mv voxcpm-v0.3.0-aarch64-apple-darwin/voxcpm /usr/local/bin/\nvoxcpm info\n```",
+    "assets": [
+      {
+        "name": "voxcpm-v0.3.0-aarch64-apple-darwin.tar.gz",
+        "size": 8501535,
+        "browser_download_url": "https://github.com/tyrchen/voxcpm-rs/releases/download/v0.3.0/voxcpm-v0.3.0-aarch64-apple-darwin.tar.gz"
+      },
+      {
+        "name": "voxcpm-v0.3.0-aarch64-apple-darwin.tar.gz.sha256",
+        "size": 108,
+        "browser_download_url": "https://github.com/tyrchen/voxcpm-rs/releases/download/v0.3.0/voxcpm-v0.3.0-aarch64-apple-darwin.tar.gz.sha256"
+      }
+    ]
+  }
+]
