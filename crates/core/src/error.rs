@@ -21,6 +21,10 @@ pub enum VoxCpmError {
     #[error("MLX quantization error: {0}")]
     MlxQuantization(#[from] mlx_rs::ops::QuantizationError),
 
+    /// Native Apple Metal runtime or safetensors loader error.
+    #[error("Metal runtime error: {0}")]
+    Metal(#[from] voxcpm_metal_runtime::MetalError),
+
     /// Standard filesystem or stream I/O failure.
     #[error("I/O error at {path:?}: {source}")]
     Io {

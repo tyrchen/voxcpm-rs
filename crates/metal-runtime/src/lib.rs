@@ -7,6 +7,7 @@
 pub mod context;
 pub mod loader;
 pub mod ops;
+pub mod vae_ops;
 
 use thiserror::Error;
 
@@ -59,3 +60,4 @@ pub use context::{
 };
 pub use loader::{EmbeddingWeight, LinearWeight, LoraWeights, SafetensorsReader, TensorInfo};
 pub use ops::MetalOps;
+pub use vae_ops::AudioVaeOps;

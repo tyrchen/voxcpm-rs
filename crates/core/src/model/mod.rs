@@ -5,6 +5,7 @@ pub mod dit;
 pub mod encoder;
 pub mod fsq;
 pub mod linear;
+pub mod metal_vae;
 pub mod minicpm;
 pub mod voxcpm2;
 
