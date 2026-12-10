@@ -17,8 +17,22 @@ use voxcpm_metal_runtime::{
 use crate::{
     config::{CfmConfig, LmConfig, QuantizationConfig},
     error::{Result, VoxCpmError},
-    model::dit::CfmSampleOptions,
 };
+
+/// Sampling hyperparameters for a single [`MetalUnifiedCfm`] Euler ODE pass.
+#[derive(Debug, Clone, Copy)]
+pub struct CfmSampleOptions {
+    /// Number of Euler ODE steps.
+    pub n_timesteps: usize,
+    /// Number of latent frames per patch.
+    pub patch_size: usize,
+    /// Initial Gaussian noise temperature.
+    pub temperature: f32,
+    /// Classifier-Free Guidance scale.
+    pub cfg_value: f32,
+    /// Whether to enable CFG-Zero* projection scaling and zero-init step.
+    pub use_cfg_zero_star: bool,
+}
 
 /// Linear layer executing dense BF16 or MLX affine 4/8-bit quantized matmul + optional LoRA.
 #[derive(Debug)]

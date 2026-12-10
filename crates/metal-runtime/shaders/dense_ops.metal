@@ -33,9 +33,9 @@ kernel void bf16_gemv(
     uint k4 = k_dim / 4;
     for (uint i = tiisg; i < k4; i += 32) {
         uint base = i * 4;
-        float4 xv = float4(float(x[base]), float(x[base + 1]), float(x[base + 2]), float(x[base + 3]));
-        float4 wv = float4(float(w_row[base]), float(w_row[base + 1]), float(w_row[base + 2]), float(w_row[base + 3]));
-        acc += dot(xv, wv);
+        bfloat4 xb = *reinterpret_cast<device const bfloat4*>(x + base);
+        bfloat4 wb = *reinterpret_cast<device const bfloat4*>(w_row + base);
+        acc += dot(float4(xb), float4(wb));
     }
     uint rem = k4 * 4 + tiisg;
     if (rem < k_dim) {
@@ -109,7 +109,7 @@ kernel void bf16_gemm_nax(
     threadgroup bfloat sA[BM * BK];
     threadgroup bfloat sB[BN * BK];
 
-    if (row0 + BM <= m_dim && col0 + BN <= n_dim && (k_dim % BK) == 0) {
+    if ((k_dim % BK) == 0) {
         constexpr auto desc = matmul2d_descriptor(
             int(BM), int(BN), int(BK),
             false, true, false,
@@ -126,14 +126,27 @@ kernel void bf16_gemm_nax(
             }
         }
 
+        bool full_m = (row0 + BM <= m_dim);
+        bool full_n = (col0 + BN <= n_dim);
+
         for (uint k0 = 0; k0 < k_dim; k0 += BK) {
             for (uint idx = tid * 4; idx < BM * BK; idx += 128 * 4) {
                 uint r = idx / BK;
                 uint c = idx % BK;
-                *reinterpret_cast<threadgroup bfloat4*>(sA + idx) =
-                    *reinterpret_cast<device const bfloat4*>(x + ulong(row0 + r) * ulong(k_dim) + ulong(k0 + c));
-                *reinterpret_cast<threadgroup bfloat4*>(sB + idx) =
-                    *reinterpret_cast<device const bfloat4*>(w + ulong(col0 + r) * ulong(k_dim) + ulong(k0 + c));
+                uint gr = row0 + r;
+                uint gc = col0 + r;
+                if (full_m || gr < m_dim) {
+                    *reinterpret_cast<threadgroup bfloat4*>(sA + idx) =
+                        *reinterpret_cast<device const bfloat4*>(x + ulong(gr) * ulong(k_dim) + ulong(k0 + c));
+                } else {
+                    *reinterpret_cast<threadgroup bfloat4*>(sA + idx) = bfloat4(bfloat(0.0f));
+                }
+                if (full_n || gc < n_dim) {
+                    *reinterpret_cast<threadgroup bfloat4*>(sB + idx) =
+                        *reinterpret_cast<device const bfloat4*>(w + ulong(gc) * ulong(k_dim) + ulong(k0 + c));
+                } else {
+                    *reinterpret_cast<threadgroup bfloat4*>(sB + idx) = bfloat4(bfloat(0.0f));
+                }
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
             mm.run(tA, tB, cT);
@@ -148,11 +161,15 @@ kernel void bf16_gemm_nax(
         for (uint idx = tid; idx < BM * BN; idx += 128) {
             uint r = idx / BN;
             uint c = idx % BN;
-            float v = sC[idx];
-            if (has_bias != 0) {
-                v += float(bias[col0 + c]);
+            uint gr = row0 + r;
+            uint gc = col0 + c;
+            if (gr < m_dim && gc < n_dim) {
+                float v = sC[idx];
+                if (has_bias != 0) {
+                    v += float(bias[gc]);
+                }
+                y[ulong(gr) * ulong(n_dim) + ulong(gc)] = bfloat(v);
             }
-            y[ulong(row0 + r) * ulong(n_dim) + ulong(col0 + c)] = bfloat(v);
         }
         return;
     }
@@ -199,7 +216,8 @@ kernel void bf16_gemm_nax(
 // ============================================================================
 
 /// M == 1 8-bit MLX affine quantized matvec: y[n] = dot(x, dequant(W[n])) + bias[n].
-/// Grid: (ceil(N / 4), 1, 1), Threadgroup: (128, 1, 1).
+/// Vectorized uchar4/bfloat4 loads + 4 rows/simdgroup (`NR = 4`, 16 rows/TG) reading `x` once.
+/// Grid: (ceil(N / 16), 1, 1), Threadgroup: (128, 1, 1).
 kernel void qmv_affine_8b(
     device const bfloat* x [[buffer(0)]],
     device const uchar* wq [[buffer(1)]],
@@ -215,36 +233,87 @@ kernel void qmv_affine_8b(
     uint sgitg [[simdgroup_index_in_threadgroup]],
     uint tiisg [[thread_index_in_simdgroup]]
 ) {
-    uint row = tgid * 4 + sgitg;
-    if (row >= n_dim) return;
+    uint row0 = (tgid * 4 + sgitg) * 4;
+    if (row0 >= n_dim) return;
 
     uint num_groups = k_dim / group_size;
-    device const uchar* w_row = wq + (ulong)row * (ulong)k_dim;
-    device const bfloat* s_row = scales + (ulong)row * (ulong)num_groups;
-    device const bfloat* z_row = zeros + (ulong)row * (ulong)num_groups;
+    float acc0 = 0.0f;
+    float acc1 = 0.0f;
+    float acc2 = 0.0f;
+    float acc3 = 0.0f;
 
-    float acc = 0.0f;
+    uint r0 = row0;
+    uint r1 = min(row0 + 1, n_dim - 1);
+    uint r2 = min(row0 + 2, n_dim - 1);
+    uint r3 = min(row0 + 3, n_dim - 1);
+
+    device const uchar* w0_row = wq + (ulong)r0 * (ulong)k_dim;
+    device const uchar* w1_row = wq + (ulong)r1 * (ulong)k_dim;
+    device const uchar* w2_row = wq + (ulong)r2 * (ulong)k_dim;
+    device const uchar* w3_row = wq + (ulong)r3 * (ulong)k_dim;
+
+    device const bfloat* s0_row = scales + (ulong)r0 * (ulong)num_groups;
+    device const bfloat* s1_row = scales + (ulong)r1 * (ulong)num_groups;
+    device const bfloat* s2_row = scales + (ulong)r2 * (ulong)num_groups;
+    device const bfloat* s3_row = scales + (ulong)r3 * (ulong)num_groups;
+
+    device const bfloat* z0_row = zeros + (ulong)r0 * (ulong)num_groups;
+    device const bfloat* z1_row = zeros + (ulong)r1 * (ulong)num_groups;
+    device const bfloat* z2_row = zeros + (ulong)r2 * (ulong)num_groups;
+    device const bfloat* z3_row = zeros + (ulong)r3 * (ulong)num_groups;
+
     for (uint g = 0; g < num_groups; ++g) {
-        float sc = float(s_row[g]);
-        float zr = float(z_row[g]);
+        float sc0 = float(s0_row[g]), zr0 = float(z0_row[g]);
+        float sc1 = float(s1_row[g]), zr1 = float(z1_row[g]);
+        float sc2 = float(s2_row[g]), zr2 = float(z2_row[g]);
+        float sc3 = float(s3_row[g]), zr3 = float(z3_row[g]);
         uint k0 = g * group_size;
-        for (uint kk = tiisg * 2; kk < group_size; kk += 64) {
-            uint idx = k0 + kk;
-            float w0 = fma(float(w_row[idx]), sc, zr);
-            float w1 = fma(float(w_row[idx + 1]), sc, zr);
-            acc = fma(float(x[idx]), w0, acc);
-            acc = fma(float(x[idx + 1]), w1, acc);
+        if (group_size >= 64) {
+            for (uint kk = tiisg * 4; kk < group_size; kk += 128) {
+                uint idx = k0 + kk;
+                float4 xv = float4(*reinterpret_cast<device const bfloat4*>(x + idx));
+                float xsum = xv.x + xv.y + xv.z + xv.w;
+                float4 q0 = float4(*reinterpret_cast<device const uchar4*>(w0_row + idx));
+                float4 q1 = float4(*reinterpret_cast<device const uchar4*>(w1_row + idx));
+                float4 q2 = float4(*reinterpret_cast<device const uchar4*>(w2_row + idx));
+                float4 q3 = float4(*reinterpret_cast<device const uchar4*>(w3_row + idx));
+                acc0 = fma(dot(xv, q0), sc0, fma(xsum, zr0, acc0));
+                acc1 = fma(dot(xv, q1), sc1, fma(xsum, zr1, acc1));
+                acc2 = fma(dot(xv, q2), sc2, fma(xsum, zr2, acc2));
+                acc3 = fma(dot(xv, q3), sc3, fma(xsum, zr3, acc3));
+            }
+        } else {
+            // group_size == 32: 1 element per lane
+            uint idx = k0 + tiisg;
+            float xv = float(x[idx]);
+            acc0 = fma(xv, fma(float(w0_row[idx]), sc0, zr0), acc0);
+            acc1 = fma(xv, fma(float(w1_row[idx]), sc1, zr1), acc1);
+            acc2 = fma(xv, fma(float(w2_row[idx]), sc2, zr2), acc2);
+            acc3 = fma(xv, fma(float(w3_row[idx]), sc3, zr3), acc3);
         }
     }
-    acc = simd_sum(acc);
+
+    acc0 = simd_sum(acc0);
+    acc1 = simd_sum(acc1);
+    acc2 = simd_sum(acc2);
+    acc3 = simd_sum(acc3);
     if (tiisg == 0) {
-        if (has_bias != 0) acc += float(bias[row]);
-        y[row] = bfloat(acc);
+        if (has_bias != 0) {
+            acc0 += float(bias[r0]);
+            acc1 += float(bias[r1]);
+            acc2 += float(bias[r2]);
+            acc3 += float(bias[r3]);
+        }
+        y[row0] = bfloat(acc0);
+        if (row0 + 1 < n_dim) y[row0 + 1] = bfloat(acc1);
+        if (row0 + 2 < n_dim) y[row0 + 2] = bfloat(acc2);
+        if (row0 + 3 < n_dim) y[row0 + 3] = bfloat(acc3);
     }
 }
 
 /// M == 1 4-bit MLX affine quantized matvec: y[n] = dot(x, dequant(W[n])) + bias[n].
-/// Grid: (ceil(N / 4), 1, 1), Threadgroup: (128, 1, 1).
+/// Vectorized uint/bfloat4 loads + 4 rows/simdgroup (`NR = 4`, 16 rows/TG) reading `x` once.
+/// Grid: (ceil(N / 16), 1, 1), Threadgroup: (128, 1, 1).
 kernel void qmv_affine_4b(
     device const bfloat* x [[buffer(0)]],
     device const uchar* wq [[buffer(1)]],
@@ -260,35 +329,76 @@ kernel void qmv_affine_4b(
     uint sgitg [[simdgroup_index_in_threadgroup]],
     uint tiisg [[thread_index_in_simdgroup]]
 ) {
-    uint row = tgid * 4 + sgitg;
-    if (row >= n_dim) return;
+    uint row0 = (tgid * 4 + sgitg) * 4;
+    if (row0 >= n_dim) return;
 
     uint num_groups = k_dim / group_size;
     uint packed_cols = k_dim >> 1;
     uint packed_group = group_size >> 1;
-    device const uchar* w_row = wq + (ulong)row * (ulong)packed_cols;
-    device const bfloat* s_row = scales + (ulong)row * (ulong)num_groups;
-    device const bfloat* z_row = zeros + (ulong)row * (ulong)num_groups;
 
-    float acc = 0.0f;
+    uint r0 = row0;
+    uint r1 = min(row0 + 1, n_dim - 1);
+    uint r2 = min(row0 + 2, n_dim - 1);
+    uint r3 = min(row0 + 3, n_dim - 1);
+
+    device const uchar* w0_row = wq + (ulong)r0 * (ulong)packed_cols;
+    device const uchar* w1_row = wq + (ulong)r1 * (ulong)packed_cols;
+    device const uchar* w2_row = wq + (ulong)r2 * (ulong)packed_cols;
+    device const uchar* w3_row = wq + (ulong)r3 * (ulong)packed_cols;
+
+    device const bfloat* s0_row = scales + (ulong)r0 * (ulong)num_groups;
+    device const bfloat* s1_row = scales + (ulong)r1 * (ulong)num_groups;
+    device const bfloat* s2_row = scales + (ulong)r2 * (ulong)num_groups;
+    device const bfloat* s3_row = scales + (ulong)r3 * (ulong)num_groups;
+
+    device const bfloat* z0_row = zeros + (ulong)r0 * (ulong)num_groups;
+    device const bfloat* z1_row = zeros + (ulong)r1 * (ulong)num_groups;
+    device const bfloat* z2_row = zeros + (ulong)r2 * (ulong)num_groups;
+    device const bfloat* z3_row = zeros + (ulong)r3 * (ulong)num_groups;
+
+    float acc0 = 0.0f;
+    float acc1 = 0.0f;
+    float acc2 = 0.0f;
+    float acc3 = 0.0f;
+
     for (uint g = 0; g < num_groups; ++g) {
-        float sc = float(s_row[g]);
-        float zr = float(z_row[g]);
+        float sc0 = float(s0_row[g]), zr0 = float(z0_row[g]);
+        float sc1 = float(s1_row[g]), zr1 = float(z1_row[g]);
+        float sc2 = float(s2_row[g]), zr2 = float(z2_row[g]);
+        float sc3 = float(s3_row[g]), zr3 = float(z3_row[g]);
         uint p0 = g * packed_group;
         for (uint pp = tiisg; pp < packed_group; pp += 32) {
             uint p_idx = p0 + pp;
             uint k_idx = p_idx << 1;
-            uchar bv = w_row[p_idx];
-            float w0 = fma(float(bv & 0xFu), sc, zr);
-            float w1 = fma(float(bv >> 4), sc, zr);
-            acc = fma(float(x[k_idx]), w0, acc);
-            acc = fma(float(x[k_idx + 1]), w1, acc);
+            float x0 = float(x[k_idx]);
+            float x1 = float(x[k_idx + 1]);
+            float xsum = x0 + x1;
+            uchar b0 = w0_row[p_idx];
+            uchar b1 = w1_row[p_idx];
+            uchar b2 = w2_row[p_idx];
+            uchar b3 = w3_row[p_idx];
+            acc0 = fma(fma(x0, float(b0 & 0xFu), x1 * float(b0 >> 4)), sc0, fma(xsum, zr0, acc0));
+            acc1 = fma(fma(x0, float(b1 & 0xFu), x1 * float(b1 >> 4)), sc1, fma(xsum, zr1, acc1));
+            acc2 = fma(fma(x0, float(b2 & 0xFu), x1 * float(b2 >> 4)), sc2, fma(xsum, zr2, acc2));
+            acc3 = fma(fma(x0, float(b3 & 0xFu), x1 * float(b3 >> 4)), sc3, fma(xsum, zr3, acc3));
         }
     }
-    acc = simd_sum(acc);
+
+    acc0 = simd_sum(acc0);
+    acc1 = simd_sum(acc1);
+    acc2 = simd_sum(acc2);
+    acc3 = simd_sum(acc3);
     if (tiisg == 0) {
-        if (has_bias != 0) acc += float(bias[row]);
-        y[row] = bfloat(acc);
+        if (has_bias != 0) {
+            acc0 += float(bias[r0]);
+            acc1 += float(bias[r1]);
+            acc2 += float(bias[r2]);
+            acc3 += float(bias[r3]);
+        }
+        y[row0] = bfloat(acc0);
+        if (row0 + 1 < n_dim) y[row0 + 1] = bfloat(acc1);
+        if (row0 + 2 < n_dim) y[row0 + 2] = bfloat(acc2);
+        if (row0 + 3 < n_dim) y[row0 + 3] = bfloat(acc3);
     }
 }
 
@@ -405,7 +515,7 @@ kernel void qmm_nax_8b(
     threadgroup bfloat sA[BM * BK];
     threadgroup bfloat sB[BN * BK];
 
-    if (row0 + BM <= m_dim && col0 + BN <= n_dim && (k_dim % BK) == 0) {
+    if ((k_dim % BK) == 0) {
         constexpr auto desc = matmul2d_descriptor(
             int(BM), int(BN), int(BK),
             false, true, false,
@@ -420,21 +530,35 @@ kernel void qmm_nax_8b(
             if (cT.is_valid_element(i)) cT[i] = 0.0f;
         }
 
+        bool full_m = (row0 + BM <= m_dim);
+        bool full_n = (col0 + BN <= n_dim);
+
         for (uint k0 = 0; k0 < k_dim; k0 += BK) {
             uint g = k0 / group_size;
             for (uint idx = tid * 4; idx < BM * BK; idx += 128 * 4) {
                 uint r = idx / BK;
                 uint c = idx % BK;
-                *reinterpret_cast<threadgroup bfloat4*>(sA + idx) =
-                    *reinterpret_cast<device const bfloat4*>(x + ulong(row0 + r) * ulong(k_dim) + ulong(k0 + c));
+                uint gr = row0 + r;
                 uint gc = col0 + r;
-                float sc = float(scales[ulong(gc) * ulong(num_groups) + ulong(g)]);
-                float zr = float(zeros[ulong(gc) * ulong(num_groups) + ulong(g)]);
-                device const uchar* wp = wq + ulong(gc) * ulong(k_dim) + ulong(k0 + c);
-                sB[idx]     = bfloat(fma(float(wp[0]), sc, zr));
-                sB[idx + 1] = bfloat(fma(float(wp[1]), sc, zr));
-                sB[idx + 2] = bfloat(fma(float(wp[2]), sc, zr));
-                sB[idx + 3] = bfloat(fma(float(wp[3]), sc, zr));
+                if (full_m || gr < m_dim) {
+                    *reinterpret_cast<threadgroup bfloat4*>(sA + idx) =
+                        *reinterpret_cast<device const bfloat4*>(x + ulong(gr) * ulong(k_dim) + ulong(k0 + c));
+                } else {
+                    *reinterpret_cast<threadgroup bfloat4*>(sA + idx) = bfloat4(bfloat(0.0f));
+                }
+                if (full_n || gc < n_dim) {
+                    float sc = float(scales[ulong(gc) * ulong(num_groups) + ulong(g)]);
+                    float zr = float(zeros[ulong(gc) * ulong(num_groups) + ulong(g)]);
+                    uchar4 qv = *reinterpret_cast<device const uchar4*>(wq + ulong(gc) * ulong(k_dim) + ulong(k0 + c));
+                    *reinterpret_cast<threadgroup bfloat4*>(sB + idx) = bfloat4(float4(
+                        fma(float(qv.x), sc, zr),
+                        fma(float(qv.y), sc, zr),
+                        fma(float(qv.z), sc, zr),
+                        fma(float(qv.w), sc, zr)
+                    ));
+                } else {
+                    *reinterpret_cast<threadgroup bfloat4*>(sB + idx) = bfloat4(bfloat(0.0f));
+                }
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
             mm.run(tA, tB, cT);
@@ -449,9 +573,13 @@ kernel void qmm_nax_8b(
         for (uint idx = tid; idx < BM * BN; idx += 128) {
             uint r = idx / BN;
             uint c = idx % BN;
-            float v = sC[idx];
-            if (has_bias != 0) v += float(bias[col0 + c]);
-            y[ulong(row0 + r) * ulong(n_dim) + ulong(col0 + c)] = bfloat(v);
+            uint gr = row0 + r;
+            uint gc = col0 + c;
+            if (gr < m_dim && gc < n_dim) {
+                float v = sC[idx];
+                if (has_bias != 0) v += float(bias[gc]);
+                y[ulong(gr) * ulong(n_dim) + ulong(gc)] = bfloat(v);
+            }
         }
         return;
     }
@@ -531,7 +659,7 @@ kernel void qmm_nax_4b(
     threadgroup bfloat sA[BM * BK];
     threadgroup bfloat sB[BN * BK];
 
-    if (row0 + BM <= m_dim && col0 + BN <= n_dim && (k_dim % BK) == 0) {
+    if ((k_dim % BK) == 0) {
         constexpr auto desc = matmul2d_descriptor(
             int(BM), int(BN), int(BK),
             false, true, false,
@@ -546,23 +674,37 @@ kernel void qmm_nax_4b(
             if (cT.is_valid_element(i)) cT[i] = 0.0f;
         }
 
+        bool full_m = (row0 + BM <= m_dim);
+        bool full_n = (col0 + BN <= n_dim);
+
         for (uint k0 = 0; k0 < k_dim; k0 += BK) {
             uint g = k0 / group_size;
             for (uint idx = tid * 4; idx < BM * BK; idx += 128 * 4) {
                 uint r = idx / BK;
                 uint c = idx % BK;
-                *reinterpret_cast<threadgroup bfloat4*>(sA + idx) =
-                    *reinterpret_cast<device const bfloat4*>(x + ulong(row0 + r) * ulong(k_dim) + ulong(k0 + c));
+                uint gr = row0 + r;
                 uint gc = col0 + r;
-                float sc = float(scales[ulong(gc) * ulong(num_groups) + ulong(g)]);
-                float zr = float(zeros[ulong(gc) * ulong(num_groups) + ulong(g)]);
-                device const uchar* wp = wq + ulong(gc) * ulong(packed_cols) + ulong((k0 + c) >> 1);
-                uchar b0 = wp[0];
-                uchar b1 = wp[1];
-                sB[idx]     = bfloat(fma(float(b0 & 0xFu), sc, zr));
-                sB[idx + 1] = bfloat(fma(float(b0 >> 4), sc, zr));
-                sB[idx + 2] = bfloat(fma(float(b1 & 0xFu), sc, zr));
-                sB[idx + 3] = bfloat(fma(float(b1 >> 4), sc, zr));
+                if (full_m || gr < m_dim) {
+                    *reinterpret_cast<threadgroup bfloat4*>(sA + idx) =
+                        *reinterpret_cast<device const bfloat4*>(x + ulong(gr) * ulong(k_dim) + ulong(k0 + c));
+                } else {
+                    *reinterpret_cast<threadgroup bfloat4*>(sA + idx) = bfloat4(bfloat(0.0f));
+                }
+                if (full_n || gc < n_dim) {
+                    float sc = float(scales[ulong(gc) * ulong(num_groups) + ulong(g)]);
+                    float zr = float(zeros[ulong(gc) * ulong(num_groups) + ulong(g)]);
+                    device const uchar* wp = wq + ulong(gc) * ulong(packed_cols) + ulong((k0 + c) >> 1);
+                    uchar b0 = wp[0];
+                    uchar b1 = wp[1];
+                    *reinterpret_cast<threadgroup bfloat4*>(sB + idx) = bfloat4(float4(
+                        fma(float(b0 & 0xFu), sc, zr),
+                        fma(float(b0 >> 4), sc, zr),
+                        fma(float(b1 & 0xFu), sc, zr),
+                        fma(float(b1 >> 4), sc, zr)
+                    ));
+                } else {
+                    *reinterpret_cast<threadgroup bfloat4*>(sB + idx) = bfloat4(bfloat(0.0f));
+                }
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
             mm.run(tA, tB, cT);
@@ -577,9 +719,13 @@ kernel void qmm_nax_4b(
         for (uint idx = tid; idx < BM * BN; idx += 128) {
             uint r = idx / BN;
             uint c = idx % BN;
-            float v = sC[idx];
-            if (has_bias != 0) v += float(bias[col0 + c]);
-            y[ulong(row0 + r) * ulong(n_dim) + ulong(col0 + c)] = bfloat(v);
+            uint gr = row0 + r;
+            uint gc = col0 + c;
+            if (gr < m_dim && gc < n_dim) {
+                float v = sC[idx];
+                if (has_bias != 0) v += float(bias[gc]);
+                y[ulong(gr) * ulong(n_dim) + ulong(gc)] = bfloat(v);
+            }
         }
         return;
     }

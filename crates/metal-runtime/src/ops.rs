@@ -169,7 +169,7 @@ impl MetalOps {
                     batch.set_bytes(6, &has_bias);
                     batch.dispatch_threadgroups((n.div_ceil(4), 1, 1), (128, 1, 1));
                 } else if let Some(nax) = &self.bf16_gemm_nax
-                    && m >= 8
+                    && m >= 4
                 {
                     batch.set_pipeline(nax);
                     batch.set_slice(0, x);
@@ -229,8 +229,8 @@ impl MetalOps {
                     batch.set_bytes(7, &n_u);
                     batch.set_bytes(8, &gs_u);
                     batch.set_bytes(9, &has_bias);
-                    batch.dispatch_threadgroups((n.div_ceil(4), 1, 1), (128, 1, 1));
-                } else if m >= 8
+                    batch.dispatch_threadgroups((n.div_ceil(16), 1, 1), (128, 1, 1));
+                } else if m >= 4
                     && let Some(nax) = match bits {
                         8 => self.qmm_nax_8b.as_ref(),
                         4 => self.qmm_nax_4b.as_ref(),
