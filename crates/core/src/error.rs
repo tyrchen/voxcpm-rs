@@ -5,21 +5,13 @@ use std::path::PathBuf;
 /// Result alias for `voxcpm-rs-core` operations.
 pub type Result<T> = std::result::Result<T, VoxCpmError>;
 
-/// Errors returned by the VoxCPM2 MLX engine.
+/// Errors returned by the VoxCPM2 native Metal engine.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum VoxCpmError {
-    /// An underlying MLX computation or runtime exception occurred.
-    #[error("MLX runtime error: {0}")]
-    Mlx(#[from] mlx_rs::error::Exception),
-
-    /// An MLX file I/O error occurred (e.g., loading safetensors).
-    #[error("MLX I/O error: {0}")]
-    MlxIo(#[from] mlx_rs::error::IoError),
-
-    /// An MLX quantization op error occurred.
-    #[error("MLX quantization error: {0}")]
-    MlxQuantization(#[from] mlx_rs::ops::QuantizationError),
+    /// Native Apple Metal runtime or safetensors loader error.
+    #[error("Metal runtime error: {0}")]
+    Metal(#[from] voxcpm_metal_runtime::MetalError),
 
     /// Standard filesystem or stream I/O failure.
     #[error("I/O error at {path:?}: {source}")]

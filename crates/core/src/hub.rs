@@ -50,7 +50,7 @@ pub fn expand_model_shorthand(spec: &str) -> String {
 /// `"8bit"` / `"4bit"` / `"bf16"`, or HuggingFace repo ID such as
 /// `"mlx-community/VoxCPM2-8bit"`) to local cached file paths.
 ///
-/// Runs synchronously during model startup or on the dedicated MLX worker thread.
+/// Runs synchronously during model startup or on the dedicated Metal worker thread.
 #[allow(clippy::disallowed_methods)]
 pub fn resolve_model_files(model_spec: &str) -> Result<ResolvedModelFiles> {
     let expanded = expand_model_shorthand(model_spec);

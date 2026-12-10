@@ -1,21 +1,23 @@
-//! Complete VoxCPM2 MLX inference model: loading, batch synthesis, and low-latency streaming.
+//! Complete VoxCPM2 native Apple Metal inference model: loading, batch synthesis, and low-latency
+//! streaming (`clade:DES-418`).
 
 use std::{
     borrow::Cow,
     cell::RefCell,
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use mlx_rs::{
-    Array, Dtype, memory, nn,
-    ops::{self, indexing::TryIndexOp},
-    random, transforms,
-};
+use half::bf16;
 use serde::Deserialize;
 use tracing::{debug, info, warn};
 use typed_builder::TypedBuilder;
+use voxcpm_metal_runtime::{
+    AudioVaeOps, LoraWeights, MetalContext, MetalOps, MetalResidencySet, SafetensorsReader,
+    ScratchArena,
+};
 
 use crate::{
     audio::{
@@ -27,12 +29,11 @@ use crate::{
     error::{Result, VoxCpmError},
     hub::{ResolvedModelFiles, resolve_model_files},
     model::{
-        audio_vae::AudioVae,
-        dit::{CfmSampleOptions, UnifiedCfm, VoxCpmLocDiTV2},
-        encoder::VoxCpmLocEnc,
-        fsq::ScalarQuantizationLayer,
-        linear::{LoraAdapter, MaybeQuantizedLinear},
-        minicpm::MiniCpmModel,
+        metal_layers::{
+            CfmSampleOptions, MetalFsq, MetalLinear, MetalLocDiTV2, MetalLocEnc, MetalMiniCpmModel,
+            MetalUnifiedCfm,
+        },
+        metal_vae::MetalAudioVae,
     },
     presets::find_preset,
     text::{chunk_text, normalize_text},
@@ -49,6 +50,10 @@ pub const MAX_TEXT_BYTES: usize = 32_768;
 
 /// Maximum instruct/style description byte length.
 pub const MAX_INSTRUCT_BYTES: usize = 1_024;
+
+/// Default pre-allocated scratch arena size (48 MiB covers typical prefill & single-patch decode
+/// with zero per-step GPU buffer allocations).
+const DEFAULT_ARENA_BYTES: usize = 48 * 1024 * 1024;
 
 /// Audio conditioning prompt for reference cloning and/or continuation ("Ultimate Cloning").
 #[derive(Debug, Clone, Default)]
@@ -339,161 +344,228 @@ pub struct GenerationStats {
     /// Standard Real-Time Factor (`elapsed / audio_duration_secs`; `< 1.0` is faster than real
     /// time).
     pub rtf: f64,
-    /// Peak MLX unified memory footprint in bytes.
+    /// Peak Metal GPU allocated memory footprint in bytes.
     pub peak_memory_bytes: usize,
     /// Whether the encoded reference/prompt audio latents were served from the in-memory cache.
     pub prompt_cache_hit: bool,
 }
 
-/// Full VoxCPM2 Apple Silicon MLX model.
+/// Complete VoxCPM2 Zero-MLX native Apple Metal inference model.
 ///
-/// **Threading contract**: MLX Metal GPU streams are thread-affine. Always own and call
-/// `VoxCpm2Model` on a single dedicated OS thread (see [`crate::worker::InferenceEngine`]).
+/// Owns all GPU weight buffers (pinned in a [`MetalResidencySet`] on macOS 15+), a reusable
+/// [`ScratchArena`], and a bounded LRU voice-prompt latent cache. For async server workloads, wrap
+/// via [`crate::worker::InferenceEngine`].
 #[derive(Debug)]
 pub struct VoxCpm2Model {
+    ctx: Arc<MetalContext>,
+    ops: MetalOps,
+    residency: MetalResidencySet,
+    arena: ScratchArena,
     config: VoxCpmConfig,
     tokenizer: VoxCpmTokenizer,
-    base_lm: MiniCpmModel,
-    residual_lm: MiniCpmModel,
-    feat_encoder: VoxCpmLocEnc,
-    feat_decoder: UnifiedCfm,
-    fsq_layer: ScalarQuantizationLayer,
-    enc_to_lm_proj: MaybeQuantizedLinear,
-    lm_to_dit_proj: MaybeQuantizedLinear,
-    res_to_dit_proj: MaybeQuantizedLinear,
-    fusion_concat_proj: MaybeQuantizedLinear,
-    stop_proj: MaybeQuantizedLinear,
-    stop_head: MaybeQuantizedLinear,
-    audio_vae: AudioVae,
+    base_lm: MetalMiniCpmModel,
+    residual_lm: MetalMiniCpmModel,
+    feat_encoder: MetalLocEnc,
+    feat_decoder: MetalUnifiedCfm,
+    fsq_layer: MetalFsq,
+    enc_to_lm_proj: MetalLinear,
+    lm_to_dit_proj: MetalLinear,
+    res_to_dit_proj: MetalLinear,
+    fusion_concat_proj: MetalLinear,
+    stop_proj: MetalLinear,
+    stop_head: MetalLinear,
+    audio_vae: MetalAudioVae,
     prompt_cache: RefCell<PromptCache>,
+    rng_state: RefCell<u64>,
+}
+
+impl Drop for VoxCpm2Model {
+    fn drop(&mut self) {
+        self.ctx.detach_residency_set(&self.residency);
+    }
 }
 
 impl VoxCpm2Model {
-    /// Load a VoxCPM2 MLX model from either a local directory path or a HuggingFace repo ID
-    /// (e.g. `"mlx-community/VoxCPM2-8bit"`, `"mlx-community/VoxCPM2-4bit"`,
+    /// Load a VoxCPM2 native Metal model from either a local directory path or a HuggingFace repo
+    /// ID (e.g. `"mlx-community/VoxCPM2-8bit"`, `"mlx-community/VoxCPM2-4bit"`,
     /// `"mlx-community/VoxCPM2-bf16"`).
     pub fn from_pretrained(model_spec: &str) -> Result<Self> {
         let resolved = resolve_model_files(model_spec)?;
         Self::from_resolved_files(&resolved)
     }
 
-    /// Load a VoxCPM2 MLX model from pre-resolved local file paths.
+    /// Load a VoxCPM2 native Metal model from pre-resolved local file paths.
     pub fn from_resolved_files(files: &ResolvedModelFiles) -> Result<Self> {
         let t0 = Instant::now();
         let config = VoxCpmConfig::from_file(&files.config_path)?;
         let tokenizer = VoxCpmTokenizer::from_file(&files.tokenizer_path)?;
 
-        let mut weights: HashMap<String, Array> = HashMap::new();
-        for shard_path in &files.weight_files {
-            debug!(path = %shard_path.display(), "loading safetensors shard");
-            let shard = Array::load_safetensors(shard_path)?;
-            weights.extend(shard);
-        }
-        let total_tensors = weights.len();
+        let ctx = Arc::new(MetalContext::new()?);
+        let ops = MetalOps::new(Arc::clone(&ctx))?;
+        let vae_ops = Arc::new(AudioVaeOps::new(Arc::clone(&ctx))?);
+
+        let reader = SafetensorsReader::open_files(&files.weight_files)?;
+        let total_tensors = reader.len();
+        let mut residency = ctx.new_residency_set(total_tensors + 64)?;
 
         let quant = config.quantization.as_ref();
         let lm_hidden = config.lm_config.hidden_size;
         let enc_hidden = config.encoder_config.hidden_dim;
         let dit_hidden = config.dit_config.hidden_dim;
 
-        let base_lm = MiniCpmModel::load(&mut weights, "base_lm", &config.lm_config, quant)?;
+        let base_lm = MetalMiniCpmModel::load(
+            &reader,
+            "base_lm",
+            &config.lm_config,
+            quant,
+            &ctx,
+            Some(&mut residency),
+        )?;
 
         let res_cfg = config.residual_lm_config();
-        let residual_lm = MiniCpmModel::load(&mut weights, "residual_lm", &res_cfg, quant)?;
+        let residual_lm = MetalMiniCpmModel::load(
+            &reader,
+            "residual_lm",
+            &res_cfg,
+            quant,
+            &ctx,
+            Some(&mut residency),
+        )?;
 
         let enc_cfg = config.loc_enc_lm_config();
-        let feat_encoder =
-            VoxCpmLocEnc::load(&mut weights, "feat_encoder", &enc_cfg, config.feat_dim)?;
+        let feat_encoder = MetalLocEnc::load(
+            &reader,
+            "feat_encoder",
+            &enc_cfg,
+            config.feat_dim,
+            &ctx,
+            Some(&mut residency),
+        )?;
 
         let dit_cfg = config.loc_dit_lm_config();
-        let estimator = VoxCpmLocDiTV2::load(
-            &mut weights,
+        let estimator = MetalLocDiTV2::load(
+            &reader,
             "feat_decoder.estimator",
             &dit_cfg,
             config.feat_dim,
+            &ctx,
+            Some(&mut residency),
         )?;
-        let feat_decoder = UnifiedCfm::new(
+        let feat_decoder = MetalUnifiedCfm::new(
             config.feat_dim,
             config.dit_config.cfm_config.clone(),
             estimator,
             config.dit_config.mean_mode,
         );
 
-        let fsq_layer = ScalarQuantizationLayer::load(
-            &mut weights,
+        let fsq_layer = MetalFsq::load(
+            &reader,
             "fsq_layer",
             lm_hidden,
             lm_hidden,
             config.scalar_quantization_latent_dim,
             config.scalar_quantization_scale,
+            &ctx,
+            Some(&mut residency),
         )?;
 
-        let enc_to_lm_proj = MaybeQuantizedLinear::load(
-            &mut weights,
+        let enc_to_lm_proj = MetalLinear::load(
+            &reader,
             "enc_to_lm_proj",
             enc_hidden,
             lm_hidden,
             true,
             None,
             None,
+            &ctx,
+            Some(&mut residency),
         )?;
-        let lm_to_dit_proj = MaybeQuantizedLinear::load(
-            &mut weights,
+        let lm_to_dit_proj = MetalLinear::load(
+            &reader,
             "lm_to_dit_proj",
             lm_hidden,
             dit_hidden,
             true,
             None,
             None,
+            &ctx,
+            Some(&mut residency),
         )?;
-        let res_to_dit_proj = MaybeQuantizedLinear::load(
-            &mut weights,
+        let res_to_dit_proj = MetalLinear::load(
+            &reader,
             "res_to_dit_proj",
             lm_hidden,
             dit_hidden,
             true,
             None,
             None,
+            &ctx,
+            Some(&mut residency),
         )?;
-        let fusion_concat_proj = MaybeQuantizedLinear::load(
-            &mut weights,
+        let fusion_concat_proj = MetalLinear::load(
+            &reader,
             "fusion_concat_proj",
             lm_hidden * 2,
             lm_hidden,
             true,
             None,
             None,
+            &ctx,
+            Some(&mut residency),
         )?;
-        let stop_proj = MaybeQuantizedLinear::load(
-            &mut weights,
+        let stop_proj = MetalLinear::load(
+            &reader,
             "stop_proj",
             lm_hidden,
             lm_hidden,
             true,
             None,
             None,
+            &ctx,
+            Some(&mut residency),
         )?;
-        let stop_head =
-            MaybeQuantizedLinear::load(&mut weights, "stop_head", lm_hidden, 2, false, None, None)?;
+        let stop_head = MetalLinear::load(
+            &reader,
+            "stop_head",
+            lm_hidden,
+            2,
+            false,
+            None,
+            None,
+            &ctx,
+            Some(&mut residency),
+        )?;
 
-        let audio_vae = AudioVae::load(&mut weights, "audio_vae", &config.audio_vae_config)?;
+        let audio_vae = MetalAudioVae::load(
+            &reader,
+            "audio_vae",
+            &config.audio_vae_config,
+            vae_ops,
+            Some(&mut residency),
+        )?;
 
-        if !weights.is_empty() {
-            debug!(
-                unused_count = weights.len(),
-                "some safetensors keys were unused during loading"
-            );
-        }
+        let arena = ScratchArena::new(&ctx, DEFAULT_ARENA_BYTES)?;
+        residency.add_buffer(arena.buffer());
+        residency.commit();
+        ctx.attach_residency_set(&residency);
 
         info!(
+            device = %ctx.device_name(),
+            nax = ctx.supports_nax(),
+            metallib_kb = ctx.aot_metallib_kb(),
+            resident_mib = residency.total_mib(),
             tensors = total_tensors,
             load_ms = t0.elapsed().as_millis(),
             quant_bits = quant.map(|q| q.bits),
             out_sr = config.audio_vae_config.out_sample_rate,
-            "loaded VoxCPM2 MLX model"
+            "loaded VoxCPM2 native Metal model"
         );
 
         Ok(Self {
+            ctx,
+            ops,
+            residency,
+            arena,
             config,
             tokenizer,
             base_lm,
@@ -509,6 +581,7 @@ impl VoxCpm2Model {
             stop_head,
             audio_vae,
             prompt_cache: RefCell::new(PromptCache::new(MAX_PROMPT_CACHE_ENTRIES)),
+            rng_state: RefCell::new(random_seed_u64()),
         })
     }
 
@@ -524,42 +597,41 @@ impl VoxCpm2Model {
         self.audio_vae.out_sample_rate
     }
 
+    /// Underlying Metal GPU context reference.
+    #[must_use]
+    pub fn metal_context(&self) -> &MetalContext {
+        &self.ctx
+    }
+
     /// Load and attach OpenBMB VoxCPM2 LoRA adapter weights from a checkpoint directory
     /// (containing `lora_weights.safetensors` and optional `lora_config.json`) or a direct
     /// `.safetensors` file.
-    ///
-    /// Supports LoRA adapters targeting `base_lm`, `residual_lm`, `feat_decoder` (`LocDiT`),
-    /// and projection layers (`enc_to_lm_proj`, `lm_to_dit_proj`, `res_to_dit_proj`,
-    /// `fusion_concat_proj`). Returns the number of linear layers updated.
     #[allow(clippy::disallowed_methods)]
     pub fn load_lora(&mut self, lora_path: impl AsRef<Path>) -> Result<usize> {
         let (weights_path, config_path) = resolve_lora_paths(lora_path.as_ref())?;
         let alpha_override = load_lora_alpha(config_path.as_deref())?;
 
-        let tensors = Array::load_safetensors(&weights_path)?;
-        let mut adapters = build_lora_adapters(tensors, alpha_override)?;
+        let reader = SafetensorsReader::open_file(&weights_path)?;
+        let mut adapters = build_lora_adapters(&reader, &self.ctx, alpha_override)?;
         let total_pairs = adapters.len();
 
-        self.unload_lora();
-
-        let mut applied = 0usize;
-        applied += self.base_lm.apply_lora("base_lm", &mut adapters);
-        applied += self.residual_lm.apply_lora("residual_lm", &mut adapters);
-        applied += self.feat_decoder.apply_lora("feat_decoder", &mut adapters);
-
+        // Validate every matching adapter's dimensions BEFORE detaching any active LoRA.
+        let mut matched = 0usize;
+        matched += self.base_lm.validate_lora("base_lm", &adapters)?;
+        matched += self.residual_lm.validate_lora("residual_lm", &adapters)?;
+        matched += self.feat_decoder.validate_lora("feat_decoder", &adapters)?;
         for (name, proj) in [
-            ("enc_to_lm_proj", &mut self.enc_to_lm_proj),
-            ("lm_to_dit_proj", &mut self.lm_to_dit_proj),
-            ("res_to_dit_proj", &mut self.res_to_dit_proj),
-            ("fusion_concat_proj", &mut self.fusion_concat_proj),
+            ("enc_to_lm_proj", &self.enc_to_lm_proj),
+            ("lm_to_dit_proj", &self.lm_to_dit_proj),
+            ("res_to_dit_proj", &self.res_to_dit_proj),
+            ("fusion_concat_proj", &self.fusion_concat_proj),
         ] {
-            if let Some(adapter) = adapters.remove(name) {
-                proj.set_lora(Some(adapter));
-                applied += 1;
+            if let Some(adapter) = adapters.get(name) {
+                proj.validate_lora(name, adapter)?;
+                matched += 1;
             }
         }
-
-        if applied == 0 {
+        if matched == 0 {
             return Err(VoxCpmError::Weight {
                 key: weights_path.display().to_string(),
                 message: format!(
@@ -568,6 +640,28 @@ impl VoxCpm2Model {
                 ),
             });
         }
+
+        self.unload_lora();
+
+        let mut applied = 0usize;
+        applied += self.base_lm.apply_lora("base_lm", &mut adapters)?;
+        applied += self.residual_lm.apply_lora("residual_lm", &mut adapters)?;
+        applied += self
+            .feat_decoder
+            .apply_lora("feat_decoder", &mut adapters)?;
+
+        for (name, proj) in [
+            ("enc_to_lm_proj", &mut self.enc_to_lm_proj),
+            ("lm_to_dit_proj", &mut self.lm_to_dit_proj),
+            ("res_to_dit_proj", &mut self.res_to_dit_proj),
+            ("fusion_concat_proj", &mut self.fusion_concat_proj),
+        ] {
+            if let Some(adapter) = adapters.remove(name) {
+                proj.set_lora(Some(adapter))?;
+                applied += 1;
+            }
+        }
+
         if !adapters.is_empty() {
             warn!(
                 skipped = adapters.len(),
@@ -589,10 +683,10 @@ impl VoxCpm2Model {
         self.base_lm.clear_lora();
         self.residual_lm.clear_lora();
         self.feat_decoder.clear_lora();
-        self.enc_to_lm_proj.set_lora(None);
-        self.lm_to_dit_proj.set_lora(None);
-        self.res_to_dit_proj.set_lora(None);
-        self.fusion_concat_proj.set_lora(None);
+        let _ = self.enc_to_lm_proj.set_lora(None);
+        let _ = self.lm_to_dit_proj.set_lora(None);
+        let _ = self.res_to_dit_proj.set_lora(None);
+        let _ = self.fusion_concat_proj.set_lora(None);
     }
 
     /// Synthesize a complete utterance into a contiguous 48 kHz mono `f32` PCM vector.
@@ -630,20 +724,15 @@ impl VoxCpm2Model {
     where
         F: FnMut(AudioChunk) -> bool,
     {
-        let _ = memory::reset_peak_memory();
         let start = Instant::now();
+        let mut peak_memory_bytes = self.ctx.current_allocated_bytes();
         if let Some(seed) = req.seed {
-            random::seed(seed)?;
+            *self.rng_state.borrow_mut() = seed ^ 0x9e37_79b9_7f4a_7c15;
         }
 
-        // When `instruct` is requested alongside a continuation voice prompt, automatically switch
-        // to VoxCPM2's Reference-Only Controllable Cloning mode so speaker timbre is preserved
-        // while style control (`(instruct)text`) works cleanly without colliding with continuation.
         let effective_prompt =
             resolve_effective_voice_prompt(req.voice_prompt.as_ref(), req.instruct.as_deref());
 
-        // Pre-encode voice prompt latents once (or reuse from the bounded LRU cache across
-        // requests).
         let (encoded_prompt, prompt_cache_hit) = match effective_prompt.as_deref() {
             Some(vp) => {
                 let (encoded, hit) = self.encode_voice_prompt(vp)?;
@@ -681,7 +770,7 @@ impl VoxCpm2Model {
         let mut cancelled = false;
 
         let num_text_chunks = text_chunks.len();
-        let edge_fade_samples = ((self.sample_rate() as usize) * 8) / 1000; // 8 ms cosine ramp
+        let edge_fade_samples = ((self.sample_rate() as usize) * 8) / 1000;
 
         for (seg_idx, seg_text) in text_chunks.iter().enumerate() {
             if cancelled {
@@ -715,6 +804,7 @@ impl VoxCpm2Model {
                 req,
                 stream_vae,
                 seg_idx,
+                &mut peak_memory_bytes,
                 |raw_samples, seg_done| {
                     let mut samples = match &mut time_pitch {
                         Some(tp) => {
@@ -780,7 +870,6 @@ impl VoxCpm2Model {
             total_text_tokens += seg_stats.0;
             total_patches += seg_stats.1;
 
-            // Insert a subtle 80 ms natural pause between multi-sentence chunks.
             if !is_last_segment && !cancelled {
                 let pause_len = (self.sample_rate() as usize * 80) / 1000;
                 total_samples += pause_len;
@@ -797,6 +886,7 @@ impl VoxCpm2Model {
             }
         }
 
+        peak_memory_bytes = peak_memory_bytes.max(self.ctx.current_allocated_bytes());
         let elapsed = start.elapsed();
         let audio_duration_secs = (total_samples as f64) / f64::from(self.sample_rate());
         let rtf = if audio_duration_secs > 0.0 {
@@ -804,7 +894,6 @@ impl VoxCpm2Model {
         } else {
             0.0
         };
-        let peak_memory_bytes = memory::peak_memory().unwrap_or(0);
 
         Ok(GenerationStats {
             text_tokens: total_text_tokens,
@@ -868,15 +957,16 @@ impl VoxCpm2Model {
         ))
     }
 
-    /// Resample audio to 16 kHz, optionally trim silence with VAD, pad to patch boundary,
-    /// and encode via `AudioVAE` into `(num_patches, patch_size, latent_dim)`.
+    /// Resamples audio to 16 kHz, trims silence, pads to patch boundary, and encodes via
+    /// `MetalAudioVae` into [`PatchedLatents`] of logical shape `(num_patches, patch_size,
+    /// feat_dim)`.
     fn encode_audio_patches(
         &self,
         samples: &[f32],
         sample_rate: u32,
         pad_side: PadSide,
         trim_vad: bool,
-    ) -> Result<Array> {
+    ) -> Result<PatchedLatents> {
         let encode_sr = self.audio_vae.encode_sample_rate;
         let mut mono = if sample_rate != encode_sr {
             resample_mono(samples, sample_rate, encode_sr)?
@@ -884,9 +974,7 @@ impl VoxCpm2Model {
             samples.to_vec()
         };
 
-        // Strip DC offset & sub-75 Hz room rumble/AC hum before resampling/encoding.
         mono = clean_reference_audio(&mono, encode_sr);
-
         if trim_vad {
             mono = trim_silence_vad(&mono, encode_sr, 200.0, 40.0);
         }
@@ -912,29 +1000,22 @@ impl VoxCpm2Model {
             }
         }
 
-        let n = mono.len() as i32;
-        let audio_nlc = Array::from_slice(&mono, &[1, n, 1]);
-        let feat = self.audio_vae.encode(&audio_nlc)?; // (1, T', D)
-        let feat = feat.squeeze_axes(&[0])?; // (T', D)
-        let t_prime = usize::try_from(feat.shape()[0])
-            .map_err(|_| VoxCpmError::Audio("negative latent frame count".into()))?;
+        let (mut latents, t_prime) = self.audio_vae.encode(&mono)?;
         let num_patches = t_prime / self.config.patch_size;
         if num_patches == 0 {
             return Err(VoxCpmError::Audio(
                 "reference/prompt audio too short to form one acoustic patch".into(),
             ));
         }
-        let used_frames = (num_patches * self.config.patch_size) as i32;
-        let feat = feat.try_index((..used_frames, ..))?;
-        let patched = feat.reshape(&[
-            num_patches as i32,
-            self.config.patch_size as i32,
-            self.config.feat_dim as i32,
-        ])?;
-        patched.eval()?;
-        Ok(patched)
+        let used_elems = num_patches * self.config.patch_size * self.config.feat_dim;
+        latents.truncate(used_elems);
+        Ok(PatchedLatents {
+            num_patches,
+            data: latents,
+        })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn generate_segment_with_retries<F>(
         &self,
         text: &str,
@@ -942,6 +1023,7 @@ impl VoxCpm2Model {
         req: &SynthesisRequest,
         stream_vae: bool,
         seg_idx: usize,
+        peak_memory_bytes: &mut usize,
         mut emit: F,
     ) -> Result<(usize, usize)>
     where
@@ -957,7 +1039,15 @@ impl VoxCpm2Model {
         };
 
         if stream_vae || !req.retry_badcase {
-            return self.generate_segment(text, prompt, req, max_len_capped, stream_vae, emit);
+            return self.generate_segment(
+                text,
+                prompt,
+                req,
+                max_len_capped,
+                stream_vae,
+                peak_memory_bytes,
+                emit,
+            );
         }
 
         let max_attempts = req.retry_badcase_max_times.max(1);
@@ -969,14 +1059,21 @@ impl VoxCpm2Model {
                 let retry_seed = base_seed
                     .wrapping_add((seg_idx as u64) * 100)
                     .wrapping_add(attempt as u64);
-                random::seed(retry_seed)?;
+                *self.rng_state.borrow_mut() = retry_seed ^ 0x9e37_79b9_7f4a_7c15;
             }
             let mut buffered = Vec::new();
-            let (tokens, patches) =
-                self.generate_segment(text, prompt, req, max_len_capped, false, |samples, _| {
+            let (tokens, patches) = self.generate_segment(
+                text,
+                prompt,
+                req,
+                max_len_capped,
+                false,
+                peak_memory_bytes,
+                |samples, _| {
                     buffered.extend_from_slice(&samples);
                     true
-                })?;
+                },
+            )?;
             let is_badcase = patches >= ratio_limit && attempt + 1 < max_attempts;
             if is_badcase {
                 warn!(
@@ -1001,6 +1098,7 @@ impl VoxCpm2Model {
         Ok((0, 0))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn generate_segment<F>(
         &self,
         text: &str,
@@ -1008,13 +1106,18 @@ impl VoxCpm2Model {
         req: &SynthesisRequest,
         max_tokens: usize,
         stream_vae: bool,
+        peak_memory_bytes: &mut usize,
         mut emit: F,
     ) -> Result<(usize, usize)>
     where
         F: FnMut(Vec<f32>, bool) -> bool,
     {
-        let patch_size = self.config.patch_size as i32;
-        let latent_dim = self.config.feat_dim as i32;
+        let patch_size = self.config.patch_size;
+        let feat_dim = self.config.feat_dim;
+        let patch_elems = patch_size * feat_dim;
+        let lm_hidden = self.config.lm_config.hidden_size;
+        let enc_hidden = self.config.encoder_config.hidden_dim;
+        let dit_hidden = self.config.dit_config.hidden_dim;
         let scale_emb = if self.config.lm_config.use_mup {
             self.config.lm_config.scale_emb
         } else {
@@ -1026,197 +1129,407 @@ impl VoxCpm2Model {
         let prompt_text = prompt.and_then(|p| p.prompt_text.as_deref());
         let has_continuation = prompt_feat.is_some() && prompt_text.is_some();
 
-        // Build combined text_token, audio_feat, text_mask, audio_mask sequences.
-        let (text_ids, text_token, audio_feat, text_mask, audio_mask) =
+        let (text_ids, text_tokens, audio_feat_f32, text_mask, audio_mask) =
             self.build_prefill_inputs(text, ref_feat, prompt_feat, prompt_text)?;
         let token_count = text_ids.len();
+        let seq_len = text_tokens.len();
 
-        // Add batch dimension: (1, S) and (1, S, P, D)
-        let seq_len = text_token.shape()[0];
-        let text_token = text_token.reshape(&[1, seq_len])?;
-        let audio_feat = audio_feat.reshape(&[1, seq_len, patch_size, latent_dim])?;
+        let audio_feat_bf16: Vec<bf16> =
+            audio_feat_f32.iter().map(|&v| bf16::from_f32(v)).collect();
+        let last_patch_start = (seq_len - 1) * patch_elems;
+        let mut prefix_cond_buf = self.ctx.buffer_from_slice(
+            &audio_feat_bf16[last_patch_start..last_patch_start + patch_elems],
+        )?;
+        let mut next_prefix_cond_buf = self.ctx.alloc_buffer(patch_elems * 2)?;
 
-        // Text embeddings
-        let mut text_embed = self.base_lm.embed_tokens(&text_token)?;
-        let dtype = text_embed.dtype();
-        if (scale_emb - 1.0).abs() > 1e-6 {
-            text_embed = text_embed.multiply(Array::from_f32(scale_emb).as_dtype(dtype)?)?;
-        }
+        let mut lm_hidden_buf = self.ctx.alloc_buffer(lm_hidden * 2)?;
+        let mut next_lm_hidden_buf = self.ctx.alloc_buffer(lm_hidden * 2)?;
+        let mut res_hidden_buf = self.ctx.alloc_buffer(lm_hidden * 2)?;
+        let mut next_res_hidden_buf = self.ctx.alloc_buffer(lm_hidden * 2)?;
+        let mut x_f32_buf = self.ctx.alloc_buffer(patch_elems * 4)?;
+        let stop_logits_buf = self.ctx.alloc_buffer(2 * 2)?;
 
-        let text_mask_3d = text_mask.reshape(&[1, seq_len, 1])?.as_dtype(dtype)?;
-        let audio_mask_3d = audio_mask.reshape(&[1, seq_len, 1])?.as_dtype(dtype)?;
+        let init_kv_cap = (seq_len + max_tokens.min(512)).max(256);
+        let mut lm_cache = self.base_lm.new_cache(&self.ctx, init_kv_cap)?;
+        let mut res_cache = self.residual_lm.new_cache(&self.ctx, init_kv_cap)?;
 
-        // Encode audio prefix patches through LocEnc + enc_to_lm_proj
-        let feat_embed = self.feat_encoder.forward(&audio_feat.as_dtype(dtype)?)?;
-        let feat_embed = self.enc_to_lm_proj.forward(&feat_embed)?;
-
-        let combined_embed = text_mask_3d
-            .multiply(&text_embed)?
-            .add(audio_mask_3d.multiply(&feat_embed)?)?;
-
-        let mut prefix_feat_cond = audio_feat.try_index((.., seq_len - 1, .., ..))?; // (1, P, D)
-
-        // Prefill TSLM (base_lm)
-        let mut lm_cache = self.base_lm.new_cache();
-        let enc_outputs = self
-            .base_lm
-            .forward(&combined_embed, true, Some(&mut lm_cache))?;
-
-        // Apply FSQ to audio positions only
-        let enc_outputs = self
-            .fsq_layer
-            .forward(&enc_outputs)?
-            .multiply(&audio_mask_3d)?
-            .add(enc_outputs.multiply(&text_mask_3d)?)?;
-
-        let mut lm_hidden = enc_outputs.try_index((.., seq_len - 1, ..))?; // (1, H)
-
-        // Prefill RALM (residual_lm) with V2 fusion_concat_proj
-        let masked_feat = audio_mask_3d.multiply(&feat_embed)?;
-        let residual_input = self
-            .fusion_concat_proj
-            .forward(&ops::concatenate(&[&enc_outputs, &masked_feat], -1)?)?;
-        let mut res_cache = self.residual_lm.new_cache();
-        let residual_outputs =
-            self.residual_lm
-                .forward(&residual_input, true, Some(&mut res_cache))?;
-        let mut residual_hidden = residual_outputs.try_index((.., seq_len - 1, ..))?; // (1, H)
-
-        // Materialize prefill outputs & caches in one GPU submission.
+        // --- Single-CommandBatch Prefill ---
         {
-            let mut to_eval: Vec<&Array> = vec![&lm_hidden, &residual_hidden, &prefix_feat_cond];
-            to_eval.extend(lm_cache.arrays());
-            to_eval.extend(res_cache.arrays());
-            transforms::eval(to_eval)?;
+            let ids_buf = self.ctx.buffer_from_slice(&text_tokens)?;
+            let audio_feat_buf = self.ctx.buffer_from_slice(&audio_feat_bf16)?;
+            let text_mask_buf = self.ctx.buffer_from_slice(&text_mask)?;
+            let audio_mask_buf = self.ctx.buffer_from_slice(&audio_mask)?;
+
+            let needed_arena = compute_prefill_arena_bytes(&self.config, seq_len);
+            let temp_arena;
+            let arena: &ScratchArena = if needed_arena <= self.arena.capacity() {
+                self.arena.reset();
+                &self.arena
+            } else {
+                temp_arena = ScratchArena::new(&self.ctx, needed_arena)?;
+                &temp_arena
+            };
+
+            let seq_lm_bytes = seq_len * lm_hidden * 2;
+            let seq_enc_bytes = seq_len * enc_hidden * 2;
+            let seq_2lm_bytes = seq_len * lm_hidden * 2 * 2;
+
+            lm_cache.ensure_capacity(&self.ctx, seq_len)?;
+            res_cache.ensure_capacity(&self.ctx, seq_len)?;
+
+            let mut keepalive = Vec::new();
+            let batch = self.ctx.begin_batch()?;
+
+            // Phase A: text embedding + LocEnc -> feat_embed.
+            // Keep `loc_enc_out` scoped so `feat_encoder`'s peak scratch does not overlap with
+            // the downstream LM/FSQ/RALM slices.
+            let text_embed = arena.alloc_slice(seq_lm_bytes)?;
+            let feat_embed = arena.alloc_slice(seq_lm_bytes)?;
+            self.base_lm.embed_tokens(
+                &self.ops,
+                &batch,
+                ids_buf.as_slice(),
+                text_embed,
+                seq_len,
+                scale_emb,
+            )?;
+            {
+                let enc_mark = arena.mark();
+                let loc_enc_out = arena.alloc_slice(seq_enc_bytes)?;
+                self.feat_encoder.forward(
+                    &self.ops,
+                    &batch,
+                    arena,
+                    audio_feat_buf.as_slice(),
+                    loc_enc_out,
+                    seq_len,
+                    patch_size,
+                    &mut keepalive,
+                )?;
+                self.enc_to_lm_proj.forward(
+                    &self.ops,
+                    &batch,
+                    arena,
+                    loc_enc_out,
+                    feat_embed,
+                    seq_len,
+                )?;
+                arena.restore(enc_mark);
+            }
+
+            // Phase B: blend -> base_lm -> FSQ -> fusion -> residual_lm.
+            let combined_embed = arena.alloc_slice(seq_lm_bytes)?;
+            let enc_outputs = arena.alloc_slice(seq_lm_bytes)?;
+            let fsq_out = arena.alloc_slice(seq_lm_bytes)?;
+            let enc_masked = arena.alloc_slice(seq_lm_bytes)?;
+            let masked_feat = arena.alloc_slice(seq_lm_bytes)?;
+            let res_concat = arena.alloc_slice(seq_2lm_bytes)?;
+            let res_in = arena.alloc_slice(seq_lm_bytes)?;
+            let res_outputs = arena.alloc_slice(seq_lm_bytes)?;
+            self.ops.masked_blend_bf16(
+                &batch,
+                text_embed,
+                feat_embed,
+                text_mask_buf.as_slice(),
+                audio_mask_buf.as_slice(),
+                combined_embed,
+                seq_len,
+                lm_hidden,
+            )?;
+            self.base_lm.forward_causal(
+                &self.ops,
+                &batch,
+                arena,
+                combined_embed,
+                enc_outputs,
+                seq_len,
+                &mut lm_cache,
+                &mut keepalive,
+            )?;
+            self.fsq_layer
+                .forward(&self.ops, &batch, arena, enc_outputs, fsq_out, seq_len)?;
+            self.ops.masked_blend_bf16(
+                &batch,
+                enc_outputs,
+                fsq_out,
+                text_mask_buf.as_slice(),
+                audio_mask_buf.as_slice(),
+                enc_masked,
+                seq_len,
+                lm_hidden,
+            )?;
+            self.ops.gather_seq_pos_bf16(
+                &batch,
+                enc_masked,
+                lm_hidden_buf.as_slice(),
+                1,
+                seq_len,
+                lm_hidden,
+                seq_len - 1,
+            )?;
+            self.ops.mask_rows_bf16(
+                &batch,
+                feat_embed,
+                audio_mask_buf.as_slice(),
+                masked_feat,
+                seq_len,
+                lm_hidden,
+            )?;
+            self.ops.concat_last_dim_bf16(
+                &batch,
+                enc_masked,
+                masked_feat,
+                res_concat,
+                seq_len,
+                lm_hidden,
+                lm_hidden,
+            )?;
+            self.fusion_concat_proj
+                .forward(&self.ops, &batch, arena, res_concat, res_in, seq_len)?;
+            self.residual_lm.forward_causal(
+                &self.ops,
+                &batch,
+                arena,
+                res_in,
+                res_outputs,
+                seq_len,
+                &mut res_cache,
+                &mut keepalive,
+            )?;
+            self.ops.gather_seq_pos_bf16(
+                &batch,
+                res_outputs,
+                res_hidden_buf.as_slice(),
+                1,
+                seq_len,
+                lm_hidden,
+                seq_len - 1,
+            )?;
+            batch.commit_and_wait()?;
+            *peak_memory_bytes = (*peak_memory_bytes).max(self.ctx.current_allocated_bytes());
         }
 
         // Seed continuation context patches for seamless AudioVAE transitions.
-        let mut context_prefix: Vec<Array> = Vec::new();
+        let mut context_prefix: Vec<f32> = Vec::new();
+        let mut initial_context_len = 0usize;
         if has_continuation && let Some(pf) = prompt_feat {
-            let pf_len = usize::try_from(pf.shape()[0]).unwrap_or(0);
-            let ctx_len = req.streaming_prefix_len.saturating_sub(1).min(pf_len);
-            for idx in (pf_len - ctx_len)..pf_len {
-                let p = pf
-                    .try_index((idx as i32, .., ..))?
-                    .reshape(&[1, 1, patch_size, latent_dim])?;
-                context_prefix.push(p);
-            }
+            let ctx_len = req
+                .streaming_prefix_len
+                .saturating_sub(1)
+                .min(pf.num_patches);
+            let start_p = pf.num_patches - ctx_len;
+            context_prefix.extend_from_slice(&pf.data[start_p * patch_elems..]);
+            initial_context_len = ctx_len;
         }
-        let initial_context_len = context_prefix.len();
-        let decode_patch_len = self.config.patch_size * self.audio_vae.decode_chunk_size;
+        let decode_patch_len = patch_size * self.audio_vae.decode_chunk_size;
 
-        // Track generated patches (and stateful streaming AudioVAE decoder).
-        let mut all_generated: Vec<Array> = if stream_vae {
+        let mut all_generated: Vec<f32> = if stream_vae {
             Vec::new()
         } else {
             context_prefix.clone()
         };
         let mut streaming_vae = if stream_vae {
             let mut dec = self.audio_vae.streaming_decoder();
-            // Prime causal conv states with continuation prompt prefix patches (discarding
-            // their warmup waveform) so the very first generated patch transitions seamlessly.
-            if !context_prefix.is_empty() {
-                let ctx_refs: Vec<&Array> = context_prefix.iter().collect();
-                let stacked_ctx = ops::concatenate(&ctx_refs, 1)?;
-                let flat_ctx = stacked_ctx.reshape(&[1, -1, latent_dim])?;
-                let _ = dec.decode_chunk(&flat_ctx)?;
+            if initial_context_len > 0 {
+                let _ = dec.decode_chunk(&context_prefix, initial_context_len * patch_size)?;
             }
             Some(dec)
         } else {
             None
         };
-        let mut stream_pending: Vec<Array> = Vec::new();
+        let mut stream_pending: Vec<f32> = Vec::new();
+        let mut stream_pending_patches = 0usize;
         let stream_chunk_size = req.stream_chunk_patches.max(1);
 
         let mut generated_patches = 0usize;
         let mut stopped = false;
 
+        // --- Autoregressive Patch Loop (ONE CommandBatch per patch!) ---
         for step in 0..max_tokens {
-            // V2: concatenate projected TSLM and RALM states -> (1, 2 * H_dit)
-            let dit_h1 = self.lm_to_dit_proj.forward(&lm_hidden)?;
-            let dit_h2 = self.res_to_dit_proj.forward(&residual_hidden)?;
-            let dit_h = ops::concatenate(&[&dit_h1, &dit_h2], -1)?;
+            lm_cache.ensure_capacity(&self.ctx, lm_cache.offset() + 1)?;
+            res_cache.ensure_capacity(&self.ctx, res_cache.offset() + 1)?;
 
-            let cond_in = prefix_feat_cond.transpose_axes(&[0, 2, 1])?; // (1, D, P)
-            let pred_feat = self.feat_decoder.sample(
-                &dit_h,
-                &cond_in,
+            // Generate fresh Gaussian noise for CFM Euler ODE (`[P, D]` FP32).
+            {
+                let mut rng = self.rng_state.borrow_mut();
+                let mut noise = sample_gaussian_f32(patch_elems, &mut rng);
+                if (req.temperature - 1.0).abs() > 1e-6 {
+                    for v in &mut noise {
+                        *v *= req.temperature;
+                    }
+                }
+                x_f32_buf.write_slice(0, &noise)?;
+            }
+
+            self.arena.reset();
+            let dit_h1 = self.arena.alloc_slice(dit_hidden * 2)?;
+            let dit_h2 = self.arena.alloc_slice(dit_hidden * 2)?;
+            let dit_h = self.arena.alloc_slice(dit_hidden * 2 * 2)?;
+            let stop_h = self.arena.alloc_slice(lm_hidden * 2)?;
+            let loc_enc_out = self.arena.alloc_slice(enc_hidden * 2)?;
+            let curr_embed = self.arena.alloc_slice(lm_hidden * 2)?;
+            let new_lm_out = self.arena.alloc_slice(lm_hidden * 2)?;
+            let res_concat = self.arena.alloc_slice(lm_hidden * 2 * 2)?;
+            let curr_res_in = self.arena.alloc_slice(lm_hidden * 2)?;
+
+            let mut keepalive = Vec::new();
+            let batch = self.ctx.begin_batch()?;
+
+            // 1. Project TSLM + RALM hidden states to DiT conditioning `[2, H_dit]`.
+            self.lm_to_dit_proj.forward(
+                &self.ops,
+                &batch,
+                &self.arena,
+                lm_hidden_buf.as_slice(),
+                dit_h1,
+                1,
+            )?;
+            self.res_to_dit_proj.forward(
+                &self.ops,
+                &batch,
+                &self.arena,
+                res_hidden_buf.as_slice(),
+                dit_h2,
+                1,
+            )?;
+            self.ops
+                .concat_last_dim_bf16(&batch, dit_h1, dit_h2, dit_h, 1, dit_hidden, dit_hidden)?;
+
+            // 2. Run all `inference_timesteps` CFM Euler ODE steps (FP32 state, BF16 DiT).
+            self.feat_decoder.solve_euler_in_batch(
+                &self.ops,
+                &batch,
+                &self.arena,
+                x_f32_buf.as_slice(),
+                dit_h,
+                prefix_cond_buf.as_slice(),
+                patch_size,
                 CfmSampleOptions {
                     n_timesteps: req.inference_timesteps,
-                    patch_size: self.config.patch_size,
+                    patch_size,
                     temperature: req.temperature,
                     cfg_value: req.cfg_value,
                     use_cfg_zero_star: req.use_cfg_zero_star,
                 },
+                &mut keepalive,
             )?;
-            let pred_feat = pred_feat.transpose_axes(&[0, 2, 1])?; // (1, P, D)
-            let pred_patch_4d = pred_feat.reshape(&[1, 1, patch_size, latent_dim])?;
+            self.ops.f32_to_bf16(
+                &batch,
+                x_f32_buf.as_slice(),
+                next_prefix_cond_buf.as_slice(),
+                patch_elems,
+            )?;
 
-            // Stop prediction on current lm_hidden
-            let stop_logits = self
-                .stop_head
-                .forward(&nn::silu(self.stop_proj.forward(&lm_hidden)?)?)?;
-            let stop_flag_arr = ops::indexing::argmax_axis(&stop_logits, -1, false)?;
+            // 3. Stop head on current `lm_hidden`.
+            self.stop_proj.forward(
+                &self.ops,
+                &batch,
+                &self.arena,
+                lm_hidden_buf.as_slice(),
+                stop_h,
+                1,
+            )?;
+            self.ops.silu_bf16(&batch, stop_h, stop_h, lm_hidden)?;
+            self.stop_head.forward(
+                &self.ops,
+                &batch,
+                &self.arena,
+                stop_h,
+                stop_logits_buf.as_slice(),
+                1,
+            )?;
 
-            // Build autoregressive step graph BEFORE the single eval boundary so DiT + LocEnc
-            // + TSLM + FSQ + RALM + stop head execute in ONE Metal command buffer per patch!
-            let curr_embed = self
-                .enc_to_lm_proj
-                .forward(&self.feat_encoder.forward(&pred_patch_4d.as_dtype(dtype)?)?)?;
-            let new_lm_out = self
-                .base_lm
-                .forward(&curr_embed, true, Some(&mut lm_cache))?;
-            let next_lm_hidden = self
-                .fsq_layer
-                .forward(&new_lm_out.try_index((.., 0, ..))?)?;
+            // 4. Autoregressive LocEnc -> TSLM -> FSQ -> Fusion -> RALM step (in SAME batch!).
+            self.feat_encoder.forward(
+                &self.ops,
+                &batch,
+                &self.arena,
+                next_prefix_cond_buf.as_slice(),
+                loc_enc_out,
+                1,
+                patch_size,
+                &mut keepalive,
+            )?;
+            self.enc_to_lm_proj.forward(
+                &self.ops,
+                &batch,
+                &self.arena,
+                loc_enc_out,
+                curr_embed,
+                1,
+            )?;
+            self.base_lm.forward_causal(
+                &self.ops,
+                &batch,
+                &self.arena,
+                curr_embed,
+                new_lm_out,
+                1,
+                &mut lm_cache,
+                &mut keepalive,
+            )?;
+            self.fsq_layer.forward(
+                &self.ops,
+                &batch,
+                &self.arena,
+                new_lm_out,
+                next_lm_hidden_buf.as_slice(),
+                1,
+            )?;
+            self.ops.concat_last_dim_bf16(
+                &batch,
+                next_lm_hidden_buf.as_slice(),
+                curr_embed,
+                res_concat,
+                1,
+                lm_hidden,
+                lm_hidden,
+            )?;
+            self.fusion_concat_proj.forward(
+                &self.ops,
+                &batch,
+                &self.arena,
+                res_concat,
+                curr_res_in,
+                1,
+            )?;
+            self.residual_lm.forward_causal(
+                &self.ops,
+                &batch,
+                &self.arena,
+                curr_res_in,
+                next_res_hidden_buf.as_slice(),
+                1,
+                &mut res_cache,
+                &mut keepalive,
+            )?;
 
-            let next_lm_3d = next_lm_hidden.reshape(&[1, 1, -1])?;
-            let curr_res_in = self
-                .fusion_concat_proj
-                .forward(&ops::concatenate(&[&next_lm_3d, &curr_embed], -1)?)?;
-            let new_res_out = self
-                .residual_lm
-                .forward(&curr_res_in, true, Some(&mut res_cache))?;
-            let next_res_hidden = new_res_out.try_index((.., 0, ..))?;
+            batch.commit_and_wait()?;
+            *peak_memory_bytes = (*peak_memory_bytes).max(self.ctx.current_allocated_bytes());
 
-            // Single per-patch GPU evaluation boundary.
-            {
-                let mut to_eval: Vec<&Array> = vec![
-                    &pred_patch_4d,
-                    &stop_flag_arr,
-                    &next_lm_hidden,
-                    &next_res_hidden,
-                ];
-                to_eval.extend(lm_cache.arrays());
-                to_eval.extend(res_cache.arrays());
-                transforms::eval(to_eval)?;
-            }
-
-            let stop_flag = stop_flag_arr.as_dtype(Dtype::Int32)?;
-            stop_flag.eval()?;
-            let is_stop = stop_flag.item_exact::<i32>() == 1;
+            let logits = stop_logits_buf.read_vec::<bf16>(0, 2)?;
+            let is_stop = logits[1].to_f32() > logits[0].to_f32();
+            let pred_patch = x_f32_buf.read_vec::<f32>(0, patch_elems)?;
 
             generated_patches += 1;
             if stream_vae {
-                stream_pending.push(pred_patch_4d);
+                stream_pending.extend_from_slice(&pred_patch);
+                stream_pending_patches += 1;
             } else {
-                all_generated.push(pred_patch_4d);
+                all_generated.extend_from_slice(&pred_patch);
             }
 
             let hit_stop = step > req.min_tokens && is_stop;
             let hit_max = step + 1 == max_tokens;
 
             if let Some(vae_dec) = streaming_vae.as_mut()
-                && (stream_pending.len() >= stream_chunk_size || hit_stop || hit_max)
+                && (stream_pending_patches >= stream_chunk_size || hit_stop || hit_max)
             {
-                let refs: Vec<&Array> = stream_pending.iter().collect();
-                let stacked = ops::concatenate(&refs, 1)?;
-                let flat = stacked.reshape(&[1, -1, latent_dim])?;
-                let audio = vae_dec.decode_chunk(&flat)?;
-                let audio_f32 = audio.reshape(&[-1])?.as_dtype(Dtype::Float32)?;
-                audio_f32.eval()?;
-                let pcm = audio_f32.as_slice::<f32>().to_vec();
+                let pcm =
+                    vae_dec.decode_chunk(&stream_pending, stream_pending_patches * patch_size)?;
+                *peak_memory_bytes = (*peak_memory_bytes).max(self.ctx.current_allocated_bytes());
                 stream_pending.clear();
+                stream_pending_patches = 0;
 
                 let seg_done = hit_stop || hit_max;
                 if !emit(pcm, seg_done) {
@@ -1230,24 +1543,18 @@ impl VoxCpm2Model {
                 break;
             }
 
-            lm_hidden = next_lm_hidden;
-            residual_hidden = next_res_hidden;
-            prefix_feat_cond = pred_feat;
+            std::mem::swap(&mut lm_hidden_buf, &mut next_lm_hidden_buf);
+            std::mem::swap(&mut res_hidden_buf, &mut next_res_hidden_buf);
+            std::mem::swap(&mut prefix_cond_buf, &mut next_prefix_cond_buf);
         }
 
-        // Flush remaining patches in non-streaming mode (single AudioVAE decode pass).
         if !stream_vae {
             if all_generated.is_empty() {
                 emit(Vec::new(), true);
             } else {
-                let refs: Vec<&Array> = all_generated.iter().collect();
-                let stacked = ops::concatenate(&refs, 1)?; // (1, Total, P, D)
-                let flat = stacked.reshape(&[1, -1, latent_dim])?;
-                let audio = self.audio_vae.decode(&flat)?;
-                let audio_f32 = audio.reshape(&[-1])?.as_dtype(Dtype::Float32)?;
-                audio_f32.eval()?;
-                let mut pcm = audio_f32.as_slice::<f32>().to_vec();
-
+                let total_frames = all_generated.len() / feat_dim;
+                let mut pcm = self.audio_vae.decode(&all_generated, total_frames)?;
+                *peak_memory_bytes = (*peak_memory_bytes).max(self.ctx.current_allocated_bytes());
                 if has_continuation && initial_context_len > 0 {
                     let trim_samples = decode_patch_len * initial_context_len;
                     if trim_samples < pcm.len() {
@@ -1257,31 +1564,25 @@ impl VoxCpm2Model {
                 emit(pcm, true);
             }
         } else if !stopped
-            && !stream_pending.is_empty()
+            && stream_pending_patches > 0
             && let Some(vae_dec) = streaming_vae.as_mut()
         {
-            let refs: Vec<&Array> = stream_pending.iter().collect();
-            let stacked = ops::concatenate(&refs, 1)?;
-            let flat = stacked.reshape(&[1, -1, latent_dim])?;
-            let audio = vae_dec.decode_chunk(&flat)?;
-            let audio_f32 = audio.reshape(&[-1])?.as_dtype(Dtype::Float32)?;
-            audio_f32.eval()?;
-            let pcm = audio_f32.as_slice::<f32>().to_vec();
+            let pcm = vae_dec.decode_chunk(&stream_pending, stream_pending_patches * patch_size)?;
             emit(pcm, true);
         }
 
         Ok((token_count, generated_patches))
     }
 
+    #[allow(clippy::type_complexity)]
     fn build_prefill_inputs(
         &self,
         text: &str,
-        ref_feat: Option<&Array>,
-        prompt_feat: Option<&Array>,
+        ref_feat: Option<&PatchedLatents>,
+        prompt_feat: Option<&PatchedLatents>,
         prompt_text: Option<&str>,
-    ) -> Result<(Vec<i32>, Array, Array, Array, Array)> {
-        let patch_size = self.config.patch_size as i32;
-        let latent_dim = self.config.feat_dim as i32;
+    ) -> Result<(Vec<i32>, Vec<i32>, Vec<f32>, Vec<f32>, Vec<f32>)> {
+        let patch_elems = self.config.patch_size * self.config.feat_dim;
 
         let combined_text = match (prompt_feat, prompt_text) {
             (Some(_), Some(pt)) => format!("{pt}{text}"),
@@ -1290,83 +1591,46 @@ impl VoxCpm2Model {
         let text_ids = self.tokenizer.encode(&combined_text)?;
         let mut text_toks = text_ids.clone();
         text_toks.push(AUDIO_START_TOKEN);
-        let text_len = text_toks.len() as i32;
+        let text_len = text_toks.len();
 
-        let text_token_arr = Array::from_slice(&text_toks, &[text_len]);
-        let text_pad_feat = ops::zeros::<f32>(&[text_len, patch_size, latent_dim])?;
-        let text_ones = ops::ones::<f32>(&[text_len])?;
-        let text_zeros = ops::zeros::<f32>(&[text_len])?;
-
-        let mut token_parts: Vec<Array> = Vec::new();
-        let mut feat_parts: Vec<Array> = Vec::new();
-        let mut t_mask_parts: Vec<Array> = Vec::new();
-        let mut a_mask_parts: Vec<Array> = Vec::new();
+        let mut tokens: Vec<i32> = Vec::new();
+        let mut feats: Vec<f32> = Vec::new();
+        let mut t_mask: Vec<f32> = Vec::new();
+        let mut a_mask: Vec<f32> = Vec::new();
 
         // Optional reference voice prefix: [ref_start, ref_audio_patches, ref_end]
         if let Some(rf) = ref_feat {
-            let ref_len = rf.shape()[0];
-            let z1 = ops::zeros::<f32>(&[1, patch_size, latent_dim])?;
-            let ref_tokens = ops::concatenate(
-                &[
-                    &Array::from_slice(&[REF_AUDIO_START_TOKEN], &[1]),
-                    &ops::zeros::<i32>(&[ref_len])?,
-                    &Array::from_slice(&[REF_AUDIO_END_TOKEN], &[1]),
-                ],
-                0,
-            )?;
-            let ref_feats = ops::concatenate(&[&z1, rf, &z1], 0)?;
-            let ref_t_mask = ops::concatenate(
-                &[
-                    &ops::ones::<f32>(&[1])?,
-                    &ops::zeros::<f32>(&[ref_len])?,
-                    &ops::ones::<f32>(&[1])?,
-                ],
-                0,
-            )?;
-            let ref_a_mask = ops::concatenate(
-                &[
-                    &ops::zeros::<f32>(&[1])?,
-                    &ops::ones::<f32>(&[ref_len])?,
-                    &ops::zeros::<f32>(&[1])?,
-                ],
-                0,
-            )?;
-            token_parts.push(ref_tokens);
-            feat_parts.push(ref_feats);
-            t_mask_parts.push(ref_t_mask);
-            a_mask_parts.push(ref_a_mask);
+            tokens.push(REF_AUDIO_START_TOKEN);
+            feats.resize(feats.len() + patch_elems, 0.0);
+            t_mask.push(1.0);
+            a_mask.push(0.0);
+
+            tokens.resize(tokens.len() + rf.num_patches, 0);
+            feats.extend_from_slice(&rf.data);
+            t_mask.resize(t_mask.len() + rf.num_patches, 0.0);
+            a_mask.resize(a_mask.len() + rf.num_patches, 1.0);
+
+            tokens.push(REF_AUDIO_END_TOKEN);
+            feats.resize(feats.len() + patch_elems, 0.0);
+            t_mask.push(1.0);
+            a_mask.push(0.0);
         }
 
         // Text segment
-        token_parts.push(text_token_arr);
-        feat_parts.push(text_pad_feat);
-        t_mask_parts.push(text_ones);
-        a_mask_parts.push(text_zeros);
+        tokens.extend_from_slice(&text_toks);
+        feats.resize(feats.len() + text_len * patch_elems, 0.0);
+        t_mask.resize(t_mask.len() + text_len, 1.0);
+        a_mask.resize(a_mask.len() + text_len, 0.0);
 
         // Optional continuation prompt audio suffix
         if let (Some(pf), Some(_)) = (prompt_feat, prompt_text) {
-            let pf_len = pf.shape()[0];
-            token_parts.push(ops::zeros::<i32>(&[pf_len])?);
-            feat_parts.push(pf.clone());
-            t_mask_parts.push(ops::zeros::<f32>(&[pf_len])?);
-            a_mask_parts.push(ops::ones::<f32>(&[pf_len])?);
+            tokens.resize(tokens.len() + pf.num_patches, 0);
+            feats.extend_from_slice(&pf.data);
+            t_mask.resize(t_mask.len() + pf.num_patches, 0.0);
+            a_mask.resize(a_mask.len() + pf.num_patches, 1.0);
         }
 
-        let concat = |parts: &[Array]| -> Result<Array> {
-            if parts.len() == 1 {
-                return Ok(parts[0].clone());
-            }
-            let refs: Vec<&Array> = parts.iter().collect();
-            Ok(ops::concatenate(&refs, 0)?)
-        };
-
-        Ok((
-            text_ids,
-            concat(&token_parts)?,
-            concat(&feat_parts)?,
-            concat(&t_mask_parts)?,
-            concat(&a_mask_parts)?,
-        ))
+        Ok((text_ids, tokens, feats, t_mask, a_mask))
     }
 }
 
@@ -1379,9 +1643,15 @@ enum PadSide {
     Right,
 }
 
+#[derive(Debug, Clone)]
+struct PatchedLatents {
+    num_patches: usize,
+    data: Vec<f32>,
+}
+
 struct EncodedVoicePrompt {
-    ref_feat: Option<Array>,
-    prompt_feat: Option<Array>,
+    ref_feat: Option<PatchedLatents>,
+    prompt_feat: Option<PatchedLatents>,
     prompt_text: Option<String>,
 }
 
@@ -1395,7 +1665,6 @@ struct AudioFingerprint {
 
 impl AudioFingerprint {
     fn from_pcm(samples: &[f32], sample_rate: u32) -> Self {
-        // Two independent 64-bit mixing hashes over every sample's exact IEEE-754 bits.
         let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
         let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
         for &s in samples {
@@ -1439,8 +1708,8 @@ impl PromptCacheKey {
 
 #[derive(Debug, Clone)]
 struct CachedAudioLatents {
-    ref_feat: Option<Array>,
-    prompt_feat: Option<Array>,
+    ref_feat: Option<PatchedLatents>,
+    prompt_feat: Option<PatchedLatents>,
 }
 
 /// Small bounded LRU cache for AudioVAE-encoded reference/prompt audio latents.
@@ -1467,7 +1736,7 @@ impl PromptCache {
     }
 
     fn insert(&mut self, key: PromptCacheKey, value: CachedAudioLatents) {
-        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
+        if let Some(pos) = self.entries.iter().position(|(k, _)| *k == key) {
             self.entries.remove(pos);
         } else if self.entries.len() >= self.capacity {
             self.entries.remove(0);
@@ -1558,32 +1827,33 @@ fn parse_lora_key(raw_key: &str) -> Option<(String, bool)> {
 }
 
 fn build_lora_adapters(
-    tensors: HashMap<String, Array>,
+    reader: &SafetensorsReader,
+    ctx: &MetalContext,
     alpha_override: Option<f32>,
-) -> Result<HashMap<String, LoraAdapter>> {
-    let mut pairs: HashMap<String, (Option<Array>, Option<Array>)> = HashMap::new();
-    for (key, arr) in tensors {
-        if let Some((prefix, is_a)) = parse_lora_key(&key) {
+) -> Result<HashMap<String, LoraWeights>> {
+    let mut pairs: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+    for key in reader.keys() {
+        if let Some((prefix, is_a)) = parse_lora_key(key) {
             let entry = pairs.entry(prefix).or_insert((None, None));
             if is_a {
-                entry.0 = Some(arr);
+                entry.0 = Some(key.to_owned());
             } else {
-                entry.1 = Some(arr);
+                entry.1 = Some(key.to_owned());
             }
         }
     }
 
     let mut adapters = HashMap::with_capacity(pairs.len());
     for (prefix, (a_opt, b_opt)) in pairs {
-        let (Some(lora_a), Some(lora_b)) = (a_opt, b_opt) else {
+        let (Some(a_key), Some(b_key)) = (a_opt, b_opt) else {
             return Err(VoxCpmError::weight(
                 prefix,
                 "incomplete LoRA pair (expected both lora_A and lora_B)",
             ));
         };
-        let a_shape = lora_a.shape();
-        let b_shape = lora_b.shape();
-        if a_shape.len() != 2 || b_shape.len() != 2 || a_shape[0] <= 0 || a_shape[0] != b_shape[1] {
+        let (lora_a, a_shape) = reader.load_bf16_buffer(&a_key, ctx, None)?;
+        let (lora_b, b_shape) = reader.load_bf16_buffer(&b_key, ctx, None)?;
+        if a_shape.len() != 2 || b_shape.len() != 2 || a_shape[0] == 0 || a_shape[0] != b_shape[1] {
             return Err(VoxCpmError::weight(
                 prefix,
                 format!(
@@ -1592,15 +1862,19 @@ fn build_lora_adapters(
                 ),
             ));
         }
-        let rank = a_shape[0] as f32;
-        // Default to OpenBMB LoRAConfig convention (alpha = 2 * r) when lora_config.json is absent.
-        let alpha = alpha_override.unwrap_or(rank * 2.0);
-        let scale = alpha / rank;
+        let rank = a_shape[0];
+        let in_features = a_shape[1];
+        let out_features = b_shape[0];
+        let alpha = alpha_override.unwrap_or((rank as f32) * 2.0);
+        let scale = alpha / (rank as f32);
         adapters.insert(
             prefix,
-            LoraAdapter {
+            LoraWeights {
                 lora_a,
                 lora_b,
+                rank,
+                in_features,
+                out_features,
                 scale,
             },
         );
@@ -1608,12 +1882,6 @@ fn build_lora_adapters(
     Ok(adapters)
 }
 
-/// Resolve the effective [`VoicePrompt`] given an optional style `instruct`.
-///
-/// When `instruct` is non-empty and the voice prompt includes continuation audio (`prompt_audio`),
-/// automatically switches to VoxCPM2's Reference-Only Controllable Cloning mode (using `ref_audio`
-/// if available, or promoting `prompt_audio` to `ref_audio` for legacy continuation-only profiles)
-/// so the speaker's timbre is preserved while natural-language style control takes full effect.
 fn resolve_effective_voice_prompt<'a>(
     voice_prompt: Option<&'a VoicePrompt>,
     instruct: Option<&str>,
@@ -1636,9 +1904,120 @@ fn resolve_effective_voice_prompt<'a>(
     }))
 }
 
+fn random_seed_u64() -> u64 {
+    let mut bytes = [0u8; 8];
+    if getrandom::fill(&mut bytes).is_ok() {
+        u64::from_le_bytes(bytes)
+    } else {
+        0x517c_c1b7_2722_0a95
+    }
+}
+
+fn sample_gaussian_f32(count: usize, state: &mut u64) -> Vec<f32> {
+    let mut out = Vec::with_capacity(count);
+    let next_u = |s: &mut u64| -> f32 {
+        // SplitMix64 step for high-quality uniform floats in (0, 1].
+        *s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = *s;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        let v = ((z >> 40) as f32) / ((1u32 << 24) as f32);
+        v.max(1e-7)
+    };
+    while out.len() < count {
+        let u1 = next_u(state);
+        let u2 = next_u(state);
+        let r = (-2.0_f32 * u1.ln()).sqrt();
+        let theta = std::f32::consts::TAU * u2;
+        out.push(r * theta.cos());
+        if out.len() < count {
+            out.push(r * theta.sin());
+        }
+    }
+    out
+}
+
+/// Computes the exact peak [`ScratchArena`] byte capacity required for a single-`CommandBatch`
+/// prefill of length `seq_len`, derived from model layer dimensions plus LoRA and alignment slack.
+fn compute_prefill_arena_bytes(config: &VoxCpmConfig, seq_len: usize) -> usize {
+    let lm = &config.lm_config;
+    let enc = config.loc_enc_lm_config();
+    let p = config.patch_size;
+    let p1 = p.saturating_add(1);
+    let lora_rank_headroom = 256usize;
+
+    // Phase A: text_embed + feat_embed + scoped loc_enc_out + feat_encoder.forward
+    let enc_q = enc.num_attention_heads.saturating_mul(enc.head_dim());
+    let enc_kv = enc.num_key_value_heads.saturating_mul(enc.head_dim());
+    let enc_attn_peak = 2usize
+        .saturating_mul(enc_q)
+        .saturating_add(2usize.saturating_mul(enc_kv))
+        .saturating_add(enc_q.max(enc.hidden_size))
+        .saturating_add(lora_rank_headroom);
+    let enc_mlp_peak = 2usize
+        .saturating_mul(enc.intermediate_size)
+        .saturating_add(enc.intermediate_size.max(enc.hidden_size))
+        .saturating_add(lora_rank_headroom);
+    let enc_layer_peak = enc_attn_peak.max(enc_mlp_peak);
+    // Live bf16 elements per token during Phase A:
+    // top-level: 2 * lm_h + enc_h
+    // feat_encoder: p * enc_h + 2 * p1 * enc_h (proj + seq + enc)
+    // bidirectional model + layer: 3 * p1 * enc_h + p1 * enc_layer_peak
+    let phase_a_bf16_per_tok = 2usize
+        .saturating_mul(lm.hidden_size)
+        .saturating_add(enc.hidden_size)
+        .saturating_add(p.saturating_mul(enc.hidden_size))
+        .saturating_add(p1.saturating_mul(5usize.saturating_mul(enc.hidden_size)))
+        .saturating_add(p1.saturating_mul(enc_layer_peak));
+
+    // Phase B: top-level LM/FSQ/RALM slices (11 * lm_h) + base_lm / residual_lm layer peak
+    let lm_q = lm.num_attention_heads.saturating_mul(lm.head_dim());
+    let lm_kv = lm.num_key_value_heads.saturating_mul(lm.head_dim());
+    let lm_attn_peak = 2usize
+        .saturating_mul(lm_q)
+        .saturating_add(2usize.saturating_mul(lm_kv))
+        .saturating_add(lm_q.max(lm.hidden_size))
+        .saturating_add(lora_rank_headroom);
+    let lm_mlp_peak = 2usize
+        .saturating_mul(lm.intermediate_size)
+        .saturating_add(lm.intermediate_size.max(lm.hidden_size))
+        .saturating_add(lora_rank_headroom);
+    let lm_layer_peak = lm_attn_peak.max(lm_mlp_peak);
+    let phase_b_bf16_per_tok = 14usize
+        .saturating_mul(lm.hidden_size)
+        .saturating_add(lm_layer_peak);
+
+    let peak_bytes_per_tok = phase_a_bf16_per_tok
+        .max(phase_b_bf16_per_tok)
+        .saturating_mul(2);
+    // Add 4 MiB fixed slack for 256-byte alignment padding across nested slices.
+    seq_len
+        .saturating_mul(peak_bytes_per_tok)
+        .saturating_add(4 * 1024 * 1024)
+        .max(DEFAULT_ARENA_BYTES)
+}
+
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_should_size_prefill_arena_above_true_loc_enc_and_lm_peak() {
+        let resolved = match crate::hub::resolve_model_files("mlx-community/VoxCPM2-8bit") {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        let cfg = VoxCpmConfig::from_file(&resolved.config_path).expect("config");
+        // For seq_len = 512, Phase A alone needs ~80+ MiB, which would overflow a fixed 48 MiB
+        // arena or a 96 KiB/tok heuristic (~48 MiB).
+        let bytes = compute_prefill_arena_bytes(&cfg, 512);
+        assert!(
+            bytes > 80 * 1024 * 1024,
+            "prefill arena for seq_len=512 too small: {bytes} bytes"
+        );
+    }
 
     #[test]
     fn test_should_switch_to_controllable_ref_mode_when_instruct_applied_to_cloned_voice() {
@@ -1648,13 +2027,11 @@ mod tests {
             prompt_text: Some("hello".into()),
             trim_silence_vad: true,
         };
-        // Default (no instruct) keeps full Ultimate Cloning (ref + prompt).
         let eff_default = resolve_effective_voice_prompt(Some(&ultimate), None).expect("some");
         assert!(eff_default.ref_audio.is_some());
         assert!(eff_default.prompt_audio.is_some());
         assert_eq!(eff_default.prompt_text.as_deref(), Some("hello"));
 
-        // With style instruct, drops continuation prompt and keeps ref_audio only.
         let eff_styled =
             resolve_effective_voice_prompt(Some(&ultimate), Some("calm studio podcast style"))
                 .expect("some");
@@ -1662,7 +2039,6 @@ mod tests {
         assert!(eff_styled.prompt_audio.is_none());
         assert!(eff_styled.prompt_text.is_none());
 
-        // Legacy continuation-only saved voice promotes prompt_audio to ref_audio.
         let legacy = VoicePrompt {
             ref_audio: None,
             prompt_audio: Some((vec![0.3, -0.3], 48_000)),
@@ -1677,36 +2053,16 @@ mod tests {
     }
 
     #[test]
-    fn test_should_parse_openbmb_lora_keys_and_compute_scaled_delta() {
-        let mut tensors = HashMap::new();
-        // OpenBMB torch.compile-style key + standard key
-        tensors.insert(
-            "base_lm.layers.0._orig_mod.self_attn.q_proj.lora_A".to_string(),
-            Array::from_slice(&[1.0_f32, 0.0, 0.0, 1.0], &[2, 2]),
+    fn test_should_parse_openbmb_lora_keys() {
+        assert_eq!(
+            parse_lora_key("base_lm.layers.0._orig_mod.self_attn.q_proj.lora_A"),
+            Some(("base_lm.layers.0.self_attn.q_proj".to_string(), true))
         );
-        tensors.insert(
-            "base_lm.layers.0._orig_mod.self_attn.q_proj.lora_B".to_string(),
-            Array::from_slice(&[0.5_f32, 0.0, 0.0, 0.5], &[2, 2]),
+        assert_eq!(
+            parse_lora_key("base_lm.layers.0._orig_mod.self_attn.q_proj.lora_B.weight"),
+            Some(("base_lm.layers.0.self_attn.q_proj".to_string(), false))
         );
-
-        let adapters = build_lora_adapters(tensors, Some(4.0)).expect("valid lora");
-        let adapter = adapters
-            .get("base_lm.layers.0.self_attn.q_proj")
-            .expect("normalized key present");
-        assert!((adapter.scale - 2.0).abs() < 1e-6);
-
-        let x = Array::from_slice(&[2.0_f32, -3.0], &[1, 2])
-            .as_dtype(Dtype::Bfloat16)
-            .expect("bf16");
-        let delta = adapter
-            .forward(&x)
-            .expect("lora forward")
-            .as_dtype(Dtype::Float32)
-            .expect("f32");
-        delta.eval().expect("eval");
-        let vals = delta.as_slice::<f32>();
-        assert!((vals[0] - 2.0).abs() < 0.05);
-        assert!((vals[1] + 3.0).abs() < 0.05);
+        assert_eq!(parse_lora_key("base_lm.layers.0.norm.weight"), None);
     }
 
     #[test]
@@ -1741,11 +2097,96 @@ mod tests {
         };
         cache.insert(k1, empty.clone());
         cache.insert(k2, empty.clone());
-        // Touch k1 so k2 becomes least recently used.
         assert!(cache.get(&k1).is_some());
         cache.insert(k3, empty);
         assert!(cache.get(&k1).is_some());
         assert!(cache.get(&k3).is_some());
         assert!(cache.get(&k2).is_none());
+    }
+
+    #[test]
+    fn test_should_synthesize_batch_and_streaming_end_to_end_on_pure_metal() {
+        let model = match VoxCpm2Model::from_pretrained("mlx-community/VoxCPM2-8bit") {
+            Ok(m) => m,
+            Err(_) => return,
+        };
+
+        let req = SynthesisRequest::builder()
+            .text("你好，这是纯原生 Metal 引擎合成的测试语音。")
+            .seed(42)
+            .build();
+        let (pcm_batch, stats_batch) = model.synthesize(&req).expect("batch synthesize");
+        assert!(
+            !pcm_batch.is_empty(),
+            "batch synthesis produced empty audio"
+        );
+        assert!(stats_batch.audio_duration_secs > 0.5);
+        assert!(pcm_batch.iter().all(|s| s.is_finite()));
+        let rms = (pcm_batch
+            .iter()
+            .map(|&s| f64::from(s) * f64::from(s))
+            .sum::<f64>()
+            / pcm_batch.len() as f64)
+            .sqrt();
+        assert!(rms > 0.01, "synthesized audio appears silent (rms={rms})");
+
+        let mut streamed_samples = Vec::new();
+        let mut chunk_count = 0usize;
+        let stats_stream = model
+            .synthesize_streaming(&req, |chunk| {
+                chunk_count += 1;
+                streamed_samples.extend_from_slice(&chunk.samples);
+                true
+            })
+            .expect("streaming synthesize");
+        assert!(chunk_count >= 2);
+        assert!(!streamed_samples.is_empty());
+        assert!(stats_stream.audio_duration_secs > 0.5);
+    }
+
+    #[test]
+    fn test_should_synthesize_ultimate_clone_cleanly_and_stop_on_time() {
+        let model = match VoxCpm2Model::from_pretrained("mlx-community/VoxCPM2-8bit") {
+            Ok(m) => m,
+            Err(_) => return,
+        };
+        let voice_dir = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
+            .join(".voxcpm/voices/tyr_studio_podcast");
+        if !voice_dir.exists() {
+            return;
+        }
+        let (ref_pcm, ref_sr) =
+            crate::audio::read_wav_mono(voice_dir.join("ref.wav")).expect("ref");
+        let (prompt_pcm, prompt_sr) =
+            crate::audio::read_wav_mono(voice_dir.join("prompt.wav")).expect("prompt");
+        let vp = VoicePrompt {
+            ref_audio: Some((ref_pcm, ref_sr)),
+            prompt_audio: Some((prompt_pcm, prompt_sr)),
+            prompt_text: Some(
+                "卡住的地方有两个：一个是 agent 开工时不知道的事，另一个是我。".into(),
+            ),
+            trim_silence_vad: true,
+        };
+        let req = SynthesisRequest::builder()
+            .text("你好！欢迎使用本地语音合成工具。")
+            .voice_prompt(vp)
+            .max_tokens(120)
+            .seed(42)
+            .build();
+        let (pcm, stats) = model.synthesize(&req).expect("ultimate clone synthesize");
+        assert!(!pcm.is_empty());
+        assert!(pcm.iter().all(|s| s.is_finite()));
+        assert!(
+            stats.audio_patches < 80,
+            "ultimate clone failed to stop on time: patches={}",
+            stats.audio_patches
+        );
+        let rms = (pcm
+            .iter()
+            .map(|&s| f64::from(s) * f64::from(s))
+            .sum::<f64>()
+            / pcm.len() as f64)
+            .sqrt();
+        assert!(rms > 0.01, "ultimate clone produced silence: rms={rms}");
     }
 }

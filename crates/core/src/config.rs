@@ -65,7 +65,7 @@ pub struct VoxCpmConfig {
 impl VoxCpmConfig {
     /// Load and validate a `config.json` file from disk.
     ///
-    /// Runs synchronously during model initialization on the dedicated MLX OS thread.
+    /// Runs synchronously during model initialization on the dedicated Metal OS thread.
     #[allow(clippy::disallowed_methods)]
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();

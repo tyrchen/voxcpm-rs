@@ -1,5 +1,5 @@
-//! `voxcpm` — Unified Apple Silicon MLX CLI, background daemon, Studio WebUI, and HTTP streaming
-//! server for VoxCPM2.
+//! `voxcpm` — Unified Zero-MLX native Apple Metal CLI, background daemon, Studio WebUI, and HTTP
+//! streaming server for VoxCPM2.
 
 mod client;
 mod daemon;
@@ -32,7 +32,7 @@ use crate::{
 #[command(
     name = "voxcpm",
     version = env!("CARGO_PKG_VERSION"),
-    about = "Apple Silicon MLX local TTS, background daemon, voice cloning CLI & Studio WebUI \
+    about = "Zero-MLX native Apple Metal local TTS, background daemon, voice cloning CLI & Studio WebUI \
              server for VoxCPM2"
 )]
 struct Cli {
@@ -65,7 +65,7 @@ enum Command {
         action: daemon::DaemonAction,
     },
 
-    /// Synthesize speech from text (auto-uses running local daemon, `--server`, or local MLX).
+    /// Synthesize speech from text (auto-uses running local daemon, `--server`, or local Metal).
     #[command(alias = "synth")]
     Speak(Box<SpeakArgs>),
 
@@ -78,10 +78,10 @@ enum Command {
     /// List built-in Voice Design presets usable with `--preset <id>`.
     Presets,
 
-    /// Pre-download a VoxCPM2 MLX checkpoint from HuggingFace Hub into the local cache.
+    /// Pre-download a VoxCPM2 safetensors checkpoint from HuggingFace Hub into the local cache.
     Download(DownloadArgs),
 
-    /// Print Apple Silicon MLX Metal runtime, default model, and daemon status information.
+    /// Print Apple Silicon Metal GPU runtime, default model, and daemon status information.
     Info,
 }
 
@@ -354,7 +354,7 @@ async fn run_info(
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "voxcpm {} (Apple Silicon MLX Rust Engine)",
+        "voxcpm {} (Zero-MLX Native Apple Metal Rust Engine)",
         env!("CARGO_PKG_VERSION")
     )?;
     writeln!(out, "Default model : {DEFAULT_MODEL_REPO}")?;
@@ -364,9 +364,25 @@ async fn run_info(
     )?;
     writeln!(out, "Output format : 48,000 Hz mono PCM (AudioVAE V2)")?;
     writeln!(out, "Voice library : {}", voices_path.display())?;
-    writeln!(out, "Metal enabled : {}", cfg!(target_os = "macos"))?;
-    let active_mb = mlx_rs::memory::active_memory().unwrap_or(0) as f64 / (1024.0 * 1024.0);
-    writeln!(out, "MLX active mem: {active_mb:.2} MiB")?;
+    match voxcpm_metal_runtime::MetalContext::new() {
+        Ok(metal) => {
+            writeln!(
+                out,
+                "Metal GPU     : {} (working set {} MiB, Metal 4 NAX: {}, AOT metallib: {} KiB)",
+                metal.device_name(),
+                metal.recommended_max_working_set_mib(),
+                if metal.supports_nax() {
+                    "enabled"
+                } else {
+                    "Metal 3 fallback"
+                },
+                metal.aot_metallib_kb(),
+            )?;
+        }
+        Err(err) => {
+            writeln!(out, "Metal GPU     : unavailable ({err})")?;
+        }
+    }
     match remote_status {
         Some((url, h)) => {
             let model_state = if h.model_loaded { "loaded" } else { "unloaded" };
@@ -719,7 +735,7 @@ async fn run_speak(
         }
     }
 
-    // 3. Standalone in-process MLX execution.
+    // 3. Standalone in-process native Metal execution.
     speak_local(voices_dir, text, args).await
 }
 

@@ -1,9 +1,8 @@
-//! Pinned OS-thread MLX inference actor (`InferenceEngine`).
+//! Dedicated OS-thread native Metal inference actor (`InferenceEngine`).
 //!
-//! Apple MLX GPU streams are thread-affine and will terminate the process (`SIGKILL -9`)
-//! if a model is invoked concurrently or migrated across Tokio worker threads.
-//! `InferenceEngine` isolates `VoxCpm2Model` onto one dedicated OS thread and communicates
-//! exclusively via bounded `tokio::sync::mpsc` and `oneshot` channels.
+//! `InferenceEngine` isolates [`VoxCpm2Model`] onto one dedicated OS worker thread to serialize
+//! GPU command buffers, manage idle weight unloading, and communicate with async callers via
+//! bounded `tokio::sync::mpsc` and `oneshot` channels.
 
 use std::{
     path::PathBuf,
@@ -51,7 +50,7 @@ enum WorkerCommand {
     Shutdown,
 }
 
-/// Async handle to the pinned-thread VoxCPM2 MLX inference actor.
+/// Async handle to the dedicated-thread VoxCPM2 native Metal inference actor.
 #[derive(Debug, Clone)]
 pub struct InferenceEngine {
     tx: mpsc::Sender<WorkerCommand>,
@@ -76,7 +75,7 @@ impl EngineHandle {
         self.engine.clone()
     }
 
-    /// Request graceful shutdown and wait for the pinned MLX thread to exit cleanly.
+    /// Request graceful shutdown and wait for the Metal inference worker thread to exit cleanly.
     pub async fn shutdown(mut self) {
         self.engine.shutdown.store(true, Ordering::SeqCst);
         let _ = self.engine.tx.send(WorkerCommand::Shutdown).await;
@@ -127,7 +126,7 @@ impl InferenceEngine {
         let worker_lora_path = lora_path.clone();
 
         let join_handle = thread::Builder::new()
-            .name("voxcpm-mlx-worker".into())
+            .name("voxcpm-metal-worker".into())
             .spawn(move || {
                 let mut model = match load_model_with_optional_lora(
                     &worker_model_id,
@@ -145,7 +144,7 @@ impl InferenceEngine {
                     }
                 };
 
-                info!(model = %worker_model_id, "pinned MLX worker thread ready");
+                info!(model = %worker_model_id, "native Metal worker thread ready");
 
                 while !worker_shutdown.load(Ordering::Relaxed) {
                     let Some(cmd) = rx.blocking_recv() else {
@@ -157,10 +156,9 @@ impl InferenceEngine {
                             let was_loaded = model.take().is_some();
                             if was_loaded {
                                 worker_loaded.store(false, Ordering::Release);
-                                let _ = mlx_rs::memory::clear_cache();
                                 info!(
                                     model = %worker_model_id,
-                                    "unloaded MLX model from memory (will auto-reload on next \
+                                    "unloaded Metal model from memory (will auto-reload on next \
                                      request)"
                                 );
                             }
@@ -174,7 +172,6 @@ impl InferenceEngine {
                                 &worker_loaded,
                             )
                             .and_then(|m| m.synthesize(&request));
-                            let _ = mlx_rs::memory::clear_cache();
                             let _ = reply.send(res);
                         }
                         WorkerCommand::SynthesizeStream { request, stream_tx } => {
@@ -192,7 +189,6 @@ impl InferenceEngine {
                                     stream_tx.blocking_send(StreamEvent::Chunk(chunk)).is_ok()
                                 })
                             });
-                            let _ = mlx_rs::memory::clear_cache();
                             match res {
                                 Ok(stats) => {
                                     let _ = stream_tx.blocking_send(StreamEvent::Done(stats));
@@ -208,8 +204,7 @@ impl InferenceEngine {
 
                 drop(model);
                 worker_loaded.store(false, Ordering::Release);
-                let _ = mlx_rs::memory::clear_cache();
-                info!("pinned MLX worker thread stopped cleanly");
+                info!("native Metal worker thread stopped cleanly");
             })
             .map_err(|e| VoxCpmError::Io {
                 path: None,
@@ -253,13 +248,13 @@ impl InferenceEngine {
         self.lora_path.as_deref()
     }
 
-    /// Whether model weights are currently resident in MLX memory (`false` after [`Self::unload`]).
+    /// Whether model weights are currently resident in GPU memory (`false` after [`Self::unload`]).
     #[must_use]
     pub fn is_loaded(&self) -> bool {
         self.loaded.load(Ordering::Acquire)
     }
 
-    /// Drop the resident [`VoxCpm2Model`] and flush the MLX buffer cache to reclaim unified
+    /// Drop the resident [`VoxCpm2Model`] and detach its Metal residency set to reclaim unified
     /// memory while keeping the worker thread alive.
     ///
     /// The model is reloaded transparently on the next [`Self::synthesize`] or
@@ -334,7 +329,7 @@ fn ensure_model_loaded<'a>(
     loaded: &AtomicBool,
 ) -> Result<&'a VoxCpm2Model> {
     if slot.is_none() {
-        info!(model = %model_id, "reloading MLX model on demand");
+        info!(model = %model_id, "reloading native Metal model on demand");
         let model = load_model_with_optional_lora(model_id, lora_path)?;
         *slot = Some(model);
         loaded.store(true, Ordering::Release);

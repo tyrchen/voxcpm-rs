@@ -1,11 +1,8 @@
-//! VoxCPM2 MLX neural network layers and full model implementation.
+//! VoxCPM2 native Apple Metal neural network layers and full model implementation
+//! (`clade:DES-418`).
 
-pub mod audio_vae;
-pub mod dit;
-pub mod encoder;
-pub mod fsq;
-pub mod linear;
-pub mod minicpm;
+pub mod metal_layers;
+pub mod metal_vae;
 pub mod voxcpm2;
 
 pub use voxcpm2::{

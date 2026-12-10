@@ -36,7 +36,7 @@ pub struct HealthResponse {
     pub version: String,
     /// Loaded model repository ID or local path.
     pub model: String,
-    /// Whether the MLX model weights are currently resident in unified memory (`false` after
+    /// Whether the model weights are currently resident in Metal unified memory (`false` after
     /// idle unload; automatically reloaded on the next synthesis request).
     #[serde(default = "default_true")]
     pub model_loaded: bool,
@@ -180,7 +180,7 @@ pub struct WavTelemetry {
     pub ttfa_ms: Option<u64>,
     /// Synthesized audio duration in seconds.
     pub duration_secs: Option<f64>,
-    /// Server peak MLX memory in megabytes.
+    /// Server peak Metal GPU memory in megabytes.
     pub peak_memory_mb: Option<f64>,
     /// Number of generated audio patches.
     pub patches: Option<usize>,

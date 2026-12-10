@@ -79,7 +79,7 @@ pub struct ServeArgs {
     #[arg(long, default_value_t = DEFAULT_QUEUE_CAPACITY)]
     pub queue_capacity: usize,
 
-    /// Optional idle timeout before unloading MLX model weights to free unified memory
+    /// Optional idle timeout before unloading Metal model weights to free unified memory
     /// (e.g. `30m`, `1h`, `90s`; `0` or `off` to keep model resident forever).
     /// The HTTP server stays alive and automatically reloads the model on the next synthesis
     /// request. Disabled by default for foreground `voxcpm serve`; `voxcpm daemon start` defaults
@@ -969,7 +969,7 @@ where
                 info!(
                     idle_secs = idle.as_secs(),
                     limit_secs = limit.as_secs(),
-                    "idle timeout reached; unloading MLX model (server remains ready for \
+                    "idle timeout reached; unloading Metal model (server remains ready for \
                      auto-reload)"
                 );
                 on_idle().await;
@@ -1119,7 +1119,7 @@ pub async fn run(voices_dir: Option<PathBuf>, args: ServeArgs) -> Result<()> {
                 let eng = engine_unload.clone();
                 async move {
                     if let Err(err) = eng.unload().await {
-                        warn!(error = %err, "failed to unload idle MLX model");
+                        warn!(error = %err, "failed to unload idle Metal model");
                     }
                 }
             },
@@ -1131,7 +1131,7 @@ pub async fn run(voices_dir: Option<PathBuf>, args: ServeArgs) -> Result<()> {
         docs_url = %format!("{client_url}/docs"),
         pid,
         mode,
-        "VoxCPM2 MLX Studio WebUI & API ready"
+        "VoxCPM2 Native Metal Studio WebUI & API ready"
     );
 
     let serve_result = axum::serve(listener, app)
