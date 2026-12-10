@@ -1,0 +1,736 @@
+//! Core `objc2-metal` wrappers: [`MetalContext`], [`MetalResidencySet`], [`MetalBuffer`],
+//! [`BufferSlice`], [`ScratchArena`], and single-command-buffer [`CommandBatch`].
+
+use std::{collections::HashMap, ffi::c_void, ptr::NonNull, sync::Mutex};
+
+use dispatch2::DispatchData;
+use objc2::{rc::Retained, runtime::ProtocolObject, sel};
+use objc2_foundation::{NSObjectProtocol, NSString};
+use objc2_metal::{
+    MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
+    MTLComputeCommandEncoder, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDevice,
+    MTLLibrary, MTLResidencySet, MTLResidencySetDescriptor, MTLResource, MTLResourceOptions,
+    MTLSize,
+};
+
+use crate::{EMBEDDED_METALLIB_METAL3, EMBEDDED_METALLIB_METAL4, MetalError};
+
+/// Shared Metal GPU device, command queue, embedded AOT shader library, and pipeline cache.
+pub struct MetalContext {
+    device: Retained<ProtocolObject<dyn MTLDevice>>,
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    library: Retained<ProtocolObject<dyn MTLLibrary>>,
+    pipelines: Mutex<HashMap<String, Retained<ProtocolObject<dyn MTLComputePipelineState>>>>,
+    metallib_bytes: usize,
+    supports_nax: bool,
+    supports_residency_sets: bool,
+}
+
+impl std::fmt::Debug for MetalContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MetalContext")
+            .field("device_name", &self.device_name())
+            .field("metallib_kb", &(self.metallib_bytes / 1024))
+            .field("supports_nax", &self.supports_nax)
+            .field("supports_residency_sets", &self.supports_residency_sets)
+            .finish()
+    }
+}
+
+// SAFETY: MTLDevice, MTLCommandQueue, and MTLLibrary are thread-safe Apple Metal protocol objects.
+unsafe impl Send for MetalContext {}
+unsafe impl Sync for MetalContext {}
+
+impl MetalContext {
+    /// Initializes the default Apple Silicon Metal GPU device and loads the best compatible
+    /// embedded `.metallib` (Metal 4 NAX on M5+/macOS 26, portable Metal 3 on M1–M4 / macOS 14.4+).
+    ///
+    /// # Errors
+    /// Returns [`MetalError`] if no Metal GPU is present or shader loading fails.
+    pub fn new() -> Result<Self, MetalError> {
+        Self::new_with_metal4_preference(true)
+    }
+
+    /// Initializes the default Metal GPU device forcing the portable Metal 3 shader library.
+    ///
+    /// Primarily useful for regression-testing the Metal 3 code paths on M5+ hosts.
+    ///
+    /// # Errors
+    /// Returns [`MetalError`] if no Metal GPU is present or shader loading fails.
+    pub fn new_metal3() -> Result<Self, MetalError> {
+        Self::new_with_metal4_preference(false)
+    }
+
+    fn new_with_metal4_preference(allow_metal4: bool) -> Result<Self, MetalError> {
+        let device = MTLCreateSystemDefaultDevice().ok_or(MetalError::NoDevice)?;
+        let queue = device
+            .newCommandQueue()
+            .ok_or_else(|| MetalError::Init("failed to create MTLCommandQueue".to_owned()))?;
+
+        let name = device.name().to_string();
+        let prefer_metal4 = allow_metal4 && (name.contains("M5") || name.contains("M6"));
+
+        let (library, metallib_bytes) = Self::load_compatible_library(&device, prefer_metal4)?;
+
+        let has_nax_fn = library
+            .newFunctionWithName(&NSString::from_str("bf16_gemm_nax"))
+            .is_some();
+        let supports_nax = has_nax_fn && prefer_metal4;
+
+        // `MTLResidencySet` was introduced in macOS 15.0; gate dynamically so macOS 14.4+ works.
+        let supports_residency_sets = device
+            .respondsToSelector(sel!(newResidencySetWithDescriptor:error:))
+            && queue.respondsToSelector(sel!(addResidencySet:));
+
+        Ok(Self {
+            device,
+            queue,
+            library,
+            pipelines: Mutex::new(HashMap::new()),
+            metallib_bytes,
+            supports_nax,
+            supports_residency_sets,
+        })
+    }
+
+    fn load_compatible_library(
+        device: &ProtocolObject<dyn MTLDevice>,
+        prefer_metal4: bool,
+    ) -> Result<(Retained<ProtocolObject<dyn MTLLibrary>>, usize), MetalError> {
+        if prefer_metal4 && let Some(m4_bytes) = EMBEDDED_METALLIB_METAL4 {
+            let data = DispatchData::from_bytes(m4_bytes);
+            if let Ok(lib) = device.newLibraryWithData_error(&data) {
+                return Ok((lib, m4_bytes.len()));
+            }
+        }
+        let data = DispatchData::from_bytes(EMBEDDED_METALLIB_METAL3);
+        let lib = device.newLibraryWithData_error(&data).map_err(|e| {
+            MetalError::Init(format!("failed to load embedded Metal 3 metallib: {e}"))
+        })?;
+        Ok((lib, EMBEDDED_METALLIB_METAL3.len()))
+    }
+
+    /// Human-readable GPU name (e.g. `"Apple M5 Pro"`).
+    #[must_use]
+    pub fn device_name(&self) -> String {
+        self.device.name().to_string()
+    }
+
+    /// Recommended maximum GPU working set in MiB.
+    #[must_use]
+    pub fn recommended_max_working_set_mib(&self) -> u64 {
+        self.device.recommendedMaxWorkingSetSize() / (1024 * 1024)
+    }
+
+    /// Current GPU allocated bytes reported by `MTLDevice::currentAllocatedSize`.
+    #[must_use]
+    pub fn current_allocated_bytes(&self) -> usize {
+        self.device.currentAllocatedSize()
+    }
+
+    /// Embedded AOT `.metallib` size in KiB.
+    #[must_use]
+    pub const fn aot_metallib_kb(&self) -> usize {
+        self.metallib_bytes / 1024
+    }
+
+    /// Whether Metal 4 NAX tensor matmul acceleration is active.
+    #[must_use]
+    pub const fn supports_nax(&self) -> bool {
+        self.supports_nax
+    }
+
+    /// Whether `MTLResidencySet` (macOS 15+) is available on this host.
+    #[must_use]
+    pub const fn supports_residency_sets(&self) -> bool {
+        self.supports_residency_sets
+    }
+
+    /// Allocates a unified-memory `MTLBuffer` (`StorageModeShared`) of at least `byte_len` bytes
+    /// (minimum 16 bytes, zero-initialized by Metal).
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Init`] if allocation fails.
+    pub fn alloc_buffer(&self, byte_len: usize) -> Result<MetalBuffer, MetalError> {
+        let size = byte_len.max(16);
+        let raw = self
+            .device
+            .newBufferWithLength_options(size, MTLResourceOptions::StorageModeShared)
+            .ok_or_else(|| MetalError::Init(format!("failed to allocate {size}-byte MTLBuffer")))?;
+        Ok(MetalBuffer {
+            raw,
+            byte_len: size,
+        })
+    }
+
+    /// Allocates a unified-memory `MTLBuffer` initialized with `bytes`.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Init`] or [`MetalError::Shape`] if allocation or write fails.
+    pub fn buffer_from_bytes(&self, bytes: &[u8]) -> Result<MetalBuffer, MetalError> {
+        let buf = self.alloc_buffer(bytes.len())?;
+        if !bytes.is_empty() {
+            buf.write_bytes(0, bytes)?;
+        }
+        Ok(buf)
+    }
+
+    /// Allocates a unified-memory `MTLBuffer` initialized with `slice` of `T`.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Init`] or [`MetalError::Shape`] if allocation or write fails.
+    pub fn buffer_from_slice<T: Copy>(&self, slice: &[T]) -> Result<MetalBuffer, MetalError> {
+        let byte_len = std::mem::size_of_val(slice);
+        let buf = self.alloc_buffer(byte_len)?;
+        if byte_len > 0 {
+            let src = unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), byte_len) };
+            buf.write_bytes(0, src)?;
+        }
+        Ok(buf)
+    }
+
+    /// Creates a new [`MetalResidencySet`].
+    ///
+    /// On macOS 14.x where `MTLResidencySet` is unavailable, gracefully degrades to a byte-tracking
+    /// handle while keeping buffers resident via `StorageModeShared`.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Init`] if descriptor/set creation fails on a supported host.
+    pub fn new_residency_set(
+        &self,
+        initial_capacity: usize,
+    ) -> Result<MetalResidencySet, MetalError> {
+        if !self.supports_residency_sets {
+            return Ok(MetalResidencySet {
+                set: None,
+                total_bytes: 0,
+            });
+        }
+        let desc = MTLResidencySetDescriptor::new();
+        unsafe {
+            desc.setInitialCapacity(initial_capacity.max(16));
+        }
+        let set = self
+            .device
+            .newResidencySetWithDescriptor_error(&desc)
+            .map_err(|e| MetalError::Init(format!("failed to create MTLResidencySet: {e}")))?;
+        Ok(MetalResidencySet {
+            set: Some(set),
+            total_bytes: 0,
+        })
+    }
+
+    /// Attaches a committed [`MetalResidencySet`] to the command queue.
+    pub fn attach_residency_set(&self, residency: &MetalResidencySet) {
+        if let Some(set) = &residency.set {
+            self.queue.addResidencySet(set);
+        }
+    }
+
+    /// Detaches a [`MetalResidencySet`] from the command queue.
+    pub fn detach_residency_set(&self, residency: &MetalResidencySet) {
+        if let Some(set) = &residency.set {
+            self.queue.removeResidencySet(set);
+        }
+    }
+
+    /// Compiles/retrieves a cached `MTLComputePipelineState` for `name`.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::MissingKernel`] or [`MetalError::Init`].
+    pub fn pipeline(
+        &self,
+        name: &str,
+    ) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, MetalError> {
+        let mut guard = self
+            .pipelines
+            .lock()
+            .map_err(|_| MetalError::Init("pipeline mutex poisoned".to_owned()))?;
+        if let Some(p) = guard.get(name) {
+            return Ok(p.clone());
+        }
+        let func = self
+            .library
+            .newFunctionWithName(&NSString::from_str(name))
+            .ok_or_else(|| MetalError::MissingKernel(name.to_owned()))?;
+        let pso = self
+            .device
+            .newComputePipelineStateWithFunction_error(&func)
+            .map_err(|e| MetalError::Init(format!("pipeline compile failed for '{name}': {e}")))?;
+        guard.insert(name.to_owned(), pso.clone());
+        Ok(pso)
+    }
+
+    /// Starts a new [`CommandBatch`] encoding multiple compute dispatches into one
+    /// `MTLCommandBuffer`.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Init`] if command buffer or encoder creation fails.
+    pub fn begin_batch(&self) -> Result<CommandBatch, MetalError> {
+        let cmd = self
+            .queue
+            .commandBuffer()
+            .ok_or_else(|| MetalError::Init("failed to create MTLCommandBuffer".to_owned()))?;
+        let enc = cmd.computeCommandEncoder().ok_or_else(|| {
+            MetalError::Init("failed to create MTLComputeCommandEncoder".to_owned())
+        })?;
+        Ok(CommandBatch { cmd, enc })
+    }
+}
+
+/// Unified-memory Metal buffer wrapper with bounds-checked typed read/write helpers.
+pub struct MetalBuffer {
+    raw: Retained<ProtocolObject<dyn MTLBuffer>>,
+    byte_len: usize,
+}
+
+impl std::fmt::Debug for MetalBuffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MetalBuffer")
+            .field("byte_len", &self.byte_len)
+            .finish()
+    }
+}
+
+// SAFETY: `MTLBuffer` with `StorageModeShared` is safe to send/share across threads when callers
+// synchronize GPU command buffer completion before CPU reads/writes.
+unsafe impl Send for MetalBuffer {}
+unsafe impl Sync for MetalBuffer {}
+
+impl MetalBuffer {
+    /// Total allocated size in bytes.
+    #[must_use]
+    pub const fn byte_len(&self) -> usize {
+        self.byte_len
+    }
+
+    /// Returns a [`BufferSlice`] spanning the entire buffer.
+    #[must_use]
+    pub const fn as_slice(&self) -> BufferSlice<'_> {
+        BufferSlice::whole(self)
+    }
+
+    /// Exposes the raw `MTLBuffer` protocol reference inside this crate.
+    pub(crate) fn raw(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.raw
+    }
+
+    /// Exposes a mutable byte slice over `[0..byte_len]` for zero-copy `pread` inside this crate.
+    pub(crate) fn as_mut_bytes(&mut self) -> &mut [u8] {
+        let ptr = self.raw.contents().as_ptr().cast::<u8>();
+        // SAFETY: `&mut self` guarantees exclusive CPU access; `raw` owns `self.byte_len` bytes.
+        unsafe { std::slice::from_raw_parts_mut(ptr, self.byte_len) }
+    }
+
+    /// Zero-fills `byte_len` bytes starting at `byte_offset`.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Shape`] if `byte_offset + len > self.byte_len`.
+    pub fn zero_range(&self, byte_offset: usize, len: usize) -> Result<(), MetalError> {
+        let end = byte_offset
+            .checked_add(len)
+            .ok_or_else(|| MetalError::Shape("zero_range offset overflow".to_owned()))?;
+        if end > self.byte_len {
+            return Err(MetalError::Shape(format!(
+                "zero_range out of bounds: offset={byte_offset} len={len} capacity={}",
+                self.byte_len
+            )));
+        }
+        if len > 0 {
+            let ptr = self.raw.contents().as_ptr().cast::<u8>();
+            // SAFETY: Bounds verified above; shared UMA buffer is CPU-writable.
+            unsafe {
+                std::ptr::write_bytes(ptr.add(byte_offset), 0, len);
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes `data` at `byte_offset`.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Shape`] if `byte_offset + data.len() > byte_len`.
+    pub fn write_bytes(&self, byte_offset: usize, data: &[u8]) -> Result<(), MetalError> {
+        let end = byte_offset
+            .checked_add(data.len())
+            .ok_or_else(|| MetalError::Shape("write_bytes offset overflow".to_owned()))?;
+        if end > self.byte_len {
+            return Err(MetalError::Shape(format!(
+                "write out of bounds: offset={byte_offset} len={} capacity={}",
+                data.len(),
+                self.byte_len
+            )));
+        }
+        if !data.is_empty() {
+            let ptr = self.raw.contents().as_ptr().cast::<u8>();
+            // SAFETY: Bounds verified above; `data` and `self` do not alias.
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.add(byte_offset), data.len());
+            }
+        }
+        Ok(())
+    }
+
+    /// Copies `byte_len` bytes from `src` at `src_offset` into `self` at `dst_offset`.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Shape`] on bounds overflow.
+    pub fn copy_from(
+        &self,
+        dst_offset: usize,
+        src: &MetalBuffer,
+        src_offset: usize,
+        byte_len: usize,
+    ) -> Result<(), MetalError> {
+        let dst_end = dst_offset
+            .checked_add(byte_len)
+            .ok_or_else(|| MetalError::Shape("copy_from dst overflow".to_owned()))?;
+        let src_end = src_offset
+            .checked_add(byte_len)
+            .ok_or_else(|| MetalError::Shape("copy_from src overflow".to_owned()))?;
+        if dst_end > self.byte_len || src_end > src.byte_len {
+            return Err(MetalError::Shape(format!(
+                "copy_from out of bounds: dst={dst_offset}+{byte_len}/{} \
+                 src={src_offset}+{byte_len}/{}",
+                self.byte_len, src.byte_len
+            )));
+        }
+        if byte_len > 0 {
+            let dst_ptr = self.raw.contents().as_ptr().cast::<u8>();
+            let src_ptr = src.raw.contents().as_ptr().cast::<u8>();
+            // SAFETY: Bounds verified above; `std::ptr::copy` handles potential overlap safely.
+            unsafe {
+                std::ptr::copy(src_ptr.add(src_offset), dst_ptr.add(dst_offset), byte_len);
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads `count` elements of `T` into a new `Vec<T>` starting at `byte_offset`.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Shape`] on bounds overflow.
+    pub fn read_vec<T: Copy + Default>(
+        &self,
+        byte_offset: usize,
+        count: usize,
+    ) -> Result<Vec<T>, MetalError> {
+        let bytes = count
+            .checked_mul(std::mem::size_of::<T>())
+            .ok_or_else(|| MetalError::Shape("read_vec size overflow".to_owned()))?;
+        let end = byte_offset
+            .checked_add(bytes)
+            .ok_or_else(|| MetalError::Shape("read_vec offset overflow".to_owned()))?;
+        if end > self.byte_len {
+            return Err(MetalError::Shape(format!(
+                "read out of bounds: offset={byte_offset} bytes={bytes} capacity={}",
+                self.byte_len
+            )));
+        }
+        let mut out = vec![T::default(); count];
+        if bytes > 0 {
+            let ptr = self.raw.contents().as_ptr().cast::<u8>();
+            // SAFETY: Bounds verified above; destination is freshly allocated.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    ptr.add(byte_offset),
+                    out.as_mut_ptr().cast::<u8>(),
+                    bytes,
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes a typed slice `T` starting at `byte_offset`.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Shape`] on bounds overflow.
+    pub fn write_slice<T: Copy>(&self, byte_offset: usize, slice: &[T]) -> Result<(), MetalError> {
+        let bytes = std::mem::size_of_val(slice);
+        // SAFETY: `T: Copy` has a valid byte representation of `bytes` bytes.
+        let raw = unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), bytes) };
+        self.write_bytes(byte_offset, raw)
+    }
+}
+
+/// Manages GPU residency (`MTLResidencySet`) for persistent model weights and static KV caches.
+pub struct MetalResidencySet {
+    set: Option<Retained<ProtocolObject<dyn MTLResidencySet>>>,
+    total_bytes: u64,
+}
+
+impl std::fmt::Debug for MetalResidencySet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MetalResidencySet")
+            .field("active", &self.set.is_some())
+            .field("total_mib", &(self.total_bytes / (1024 * 1024)))
+            .finish()
+    }
+}
+
+unsafe impl Send for MetalResidencySet {}
+unsafe impl Sync for MetalResidencySet {}
+
+impl MetalResidencySet {
+    /// Adds `buf` to the residency set.
+    pub fn add_buffer(&mut self, buf: &MetalBuffer) {
+        if let Some(set) = &self.set {
+            let res: &ProtocolObject<dyn MTLResource> = ProtocolObject::from_ref(buf.raw());
+            let alloc: &ProtocolObject<dyn objc2_metal::MTLAllocation> =
+                ProtocolObject::from_ref(res);
+            set.addAllocation(alloc);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(buf.byte_len() as u64);
+    }
+
+    /// Commits residency and requests GPU pages.
+    pub fn commit(&self) {
+        if let Some(set) = &self.set {
+            set.commit();
+            set.requestResidency();
+        }
+    }
+
+    /// Total resident bytes tracked in this set.
+    #[must_use]
+    pub const fn total_bytes(&self) -> u64 {
+        self.total_bytes
+    }
+
+    /// Total resident MiB tracked in this set.
+    #[must_use]
+    pub const fn total_mib(&self) -> u64 {
+        self.total_bytes / (1024 * 1024)
+    }
+}
+
+/// A borrowed view (`buffer`, `offset`, `len`) into a [`ScratchArena`] or standalone
+/// [`MetalBuffer`].
+#[derive(Debug, Clone, Copy)]
+pub struct BufferSlice<'a> {
+    /// Backing Metal buffer.
+    pub buffer: &'a MetalBuffer,
+    /// Byte offset inside `buffer`.
+    pub offset: usize,
+    /// Logical byte length.
+    pub len: usize,
+}
+
+impl<'a> BufferSlice<'a> {
+    /// Wraps an entire [`MetalBuffer`] at offset 0.
+    #[must_use]
+    pub const fn whole(buffer: &'a MetalBuffer) -> Self {
+        Self {
+            buffer,
+            offset: 0,
+            len: buffer.byte_len(),
+        }
+    }
+
+    /// Creates a bounds-checked sub-slice starting at `rel_offset` with length `len`.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Shape`] if the requested range exceeds `self.len`.
+    pub fn subslice(&self, rel_offset: usize, len: usize) -> Result<Self, MetalError> {
+        let end = rel_offset
+            .checked_add(len)
+            .ok_or_else(|| MetalError::Shape("subslice overflow".to_owned()))?;
+        if end > self.len {
+            return Err(MetalError::Shape(format!(
+                "subslice out of bounds: rel_offset={rel_offset} len={len} parent_len={}",
+                self.len
+            )));
+        }
+        let abs_offset = self
+            .offset
+            .checked_add(rel_offset)
+            .ok_or_else(|| MetalError::Shape("subslice abs offset overflow".to_owned()))?;
+        Ok(Self {
+            buffer: self.buffer,
+            offset: abs_offset,
+            len,
+        })
+    }
+
+    /// Reads `count` elements of `T` from this slice starting at relative byte offset 0.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Shape`] on bounds overflow.
+    pub fn read_vec<T: Copy + Default>(&self, count: usize) -> Result<Vec<T>, MetalError> {
+        let bytes = count
+            .checked_mul(std::mem::size_of::<T>())
+            .ok_or_else(|| MetalError::Shape("slice read_vec size overflow".to_owned()))?;
+        if bytes > self.len {
+            return Err(MetalError::Shape(format!(
+                "slice read_vec out of bounds: need {bytes} bytes, slice has {} bytes",
+                self.len
+            )));
+        }
+        self.buffer.read_vec(self.offset, count)
+    }
+}
+
+/// Pre-allocated bump-reset scratch arena inside a single `MTLBuffer` (zero runtime allocations).
+#[derive(Debug)]
+pub struct ScratchArena {
+    buf: MetalBuffer,
+    cursor: usize,
+}
+
+impl ScratchArena {
+    /// Allocates a static GPU scratch arena of `byte_len` bytes.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Init`] if allocation fails.
+    pub fn new(ctx: &MetalContext, byte_len: usize) -> Result<Self, MetalError> {
+        Ok(Self {
+            buf: ctx.alloc_buffer(byte_len)?,
+            cursor: 0,
+        })
+    }
+
+    /// Resets the bump cursor to 0 without freeing or reallocating GPU memory.
+    pub fn reset(&mut self) {
+        self.cursor = 0;
+    }
+
+    /// Current cursor offset (for scoped save/restore).
+    #[must_use]
+    pub const fn mark(&self) -> usize {
+        self.cursor
+    }
+
+    /// Restores the bump cursor to a previously saved mark.
+    pub fn restore(&mut self, mark: usize) {
+        self.cursor = mark;
+    }
+
+    /// Allocates a 256-byte-aligned region of `byte_len` bytes and returns its byte offset.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Shape`] if the arena capacity would be exceeded.
+    pub fn alloc(&mut self, byte_len: usize) -> Result<usize, MetalError> {
+        let aligned = (self.cursor + 255) & !255;
+        let end = aligned
+            .checked_add(byte_len.max(16))
+            .ok_or_else(|| MetalError::Shape("ScratchArena offset overflow".to_owned()))?;
+        if end > self.buf.byte_len() {
+            return Err(MetalError::Shape(format!(
+                "ScratchArena overflow: need {end} bytes, capacity {} bytes",
+                self.buf.byte_len()
+            )));
+        }
+        self.cursor = end;
+        Ok(aligned)
+    }
+
+    /// Builds a [`BufferSlice`] for a previously allocated `(offset, byte_len)` pair.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::Shape`] if out of bounds.
+    pub fn slice(&self, offset: usize, byte_len: usize) -> Result<BufferSlice<'_>, MetalError> {
+        BufferSlice::whole(&self.buf).subslice(offset, byte_len)
+    }
+
+    /// Returns the underlying buffer.
+    #[must_use]
+    pub const fn buffer(&self) -> &MetalBuffer {
+        &self.buf
+    }
+
+    /// Total byte capacity of the arena.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.buf.byte_len()
+    }
+}
+
+/// Encodes many compute dispatches into a single `MTLCommandBuffer` and commits once.
+pub struct CommandBatch {
+    cmd: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
+    enc: Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
+}
+
+impl std::fmt::Debug for CommandBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandBatch").finish()
+    }
+}
+
+impl CommandBatch {
+    /// Binds a compute pipeline state.
+    pub fn set_pipeline(&self, pso: &ProtocolObject<dyn MTLComputePipelineState>) {
+        self.enc.setComputePipelineState(pso);
+    }
+
+    /// Binds a buffer at `index` with `offset`.
+    pub fn set_buffer(&self, index: usize, buf: &MetalBuffer, offset: usize) {
+        unsafe {
+            self.enc
+                .setBuffer_offset_atIndex(Some(buf.raw()), offset, index);
+        }
+    }
+
+    /// Binds a [`BufferSlice`] at `index`.
+    pub fn set_slice(&self, index: usize, slice: BufferSlice<'_>) {
+        self.set_buffer(index, slice.buffer, slice.offset);
+    }
+
+    /// Binds inline scalar bytes (`constant T&`) at `index`.
+    pub fn set_bytes<T: Copy>(&self, index: usize, val: &T) {
+        let ptr = NonNull::from(val).cast::<c_void>();
+        unsafe {
+            self.enc
+                .setBytes_length_atIndex(ptr, std::mem::size_of::<T>(), index);
+        }
+    }
+
+    /// Dispatches exact thread grid (`dispatchThreads`).
+    pub fn dispatch_threads(&self, grid: (usize, usize, usize), tg: (usize, usize, usize)) {
+        let g = MTLSize {
+            width: grid.0.max(1),
+            height: grid.1.max(1),
+            depth: grid.2.max(1),
+        };
+        let t = MTLSize {
+            width: tg.0.max(1),
+            height: tg.1.max(1),
+            depth: tg.2.max(1),
+        };
+        self.enc.dispatchThreads_threadsPerThreadgroup(g, t);
+    }
+
+    /// Dispatches explicit threadgroup count (`dispatchThreadgroups`).
+    pub fn dispatch_threadgroups(&self, groups: (usize, usize, usize), tg: (usize, usize, usize)) {
+        let g = MTLSize {
+            width: groups.0.max(1),
+            height: groups.1.max(1),
+            depth: groups.2.max(1),
+        };
+        let t = MTLSize {
+            width: tg.0.max(1),
+            height: tg.1.max(1),
+            depth: tg.2.max(1),
+        };
+        self.enc.dispatchThreadgroups_threadsPerThreadgroup(g, t);
+    }
+
+    /// Ends encoding, commits the command buffer, waits until completion, and checks GPU status.
+    ///
+    /// # Errors
+    /// Returns [`MetalError::CommandBuffer`] if Metal reports a GPU execution error.
+    pub fn commit_and_wait(self) -> Result<(), MetalError> {
+        self.enc.endEncoding();
+        self.cmd.commit();
+        self.cmd.waitUntilCompleted();
+        if self.cmd.status() == MTLCommandBufferStatus::Error {
+            let msg = self
+                .cmd
+                .error()
+                .map_or_else(|| "unknown Metal GPU error".to_owned(), |e| e.to_string());
+            return Err(MetalError::CommandBuffer(msg));
+        }
+        Ok(())
+    }
+}
