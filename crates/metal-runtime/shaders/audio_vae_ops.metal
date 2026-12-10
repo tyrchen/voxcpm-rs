@@ -327,7 +327,7 @@ kernel void tanh_f32(
     uint gid [[thread_position_in_grid]]
 ) {
     if (gid >= count) return;
-    dst[gid] = precise::tanh(x[gid]);
+    dst[gid] = precise::tanh(clamp(x[gid], -20.0f, 20.0f));
 }
 
 /// NoiseBlock broadcast multiply-add: `dst[t, c] = x[t, c] + noise[t] * h[t, c]`.

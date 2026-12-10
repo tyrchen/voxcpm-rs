@@ -1805,4 +1805,66 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_should_handle_extreme_inputs_in_fsq_silu_and_swiglu_without_nan() {
+        let ctx = Arc::new(MetalContext::new().expect("metal ctx"));
+        let ops = MetalOps::new(ctx.clone()).expect("metal ops");
+
+        // Inputs exceeding |x| > 44.36 (where fast-math tanh overflows to inf/inf = NaN) and
+        // x < -88 (where exp(-x) overflows to +inf).
+        let vals = vec![
+            -1000.0_f32,
+            -100.0,
+            -50.0,
+            -20.0,
+            -1.0,
+            0.0,
+            1.0,
+            20.0,
+            50.0,
+            100.0,
+            1000.0,
+        ];
+        let n = vals.len();
+        let x_b = to_bf16(&vals);
+        let up_b = to_bf16(&vec![1.0_f32; n]);
+        let x_buf = ctx.buffer_from_slice(&x_b).expect("x");
+        let up_buf = ctx.buffer_from_slice(&up_b).expect("up");
+        let fsq_out = ctx.alloc_buffer(n * 2).expect("fsq");
+        let silu_out = ctx.alloc_buffer(n * 2).expect("silu");
+        let swiglu_out = ctx.alloc_buffer(n * 2).expect("swiglu");
+
+        let batch = ctx.begin_batch().expect("batch");
+        ops.fsq_tanh_round_bf16(&batch, x_buf.as_slice(), fsq_out.as_slice(), 9.0, n)
+            .expect("fsq");
+        ops.silu_bf16(&batch, x_buf.as_slice(), silu_out.as_slice(), n)
+            .expect("silu");
+        ops.swiglu_bf16(
+            &batch,
+            x_buf.as_slice(),
+            up_buf.as_slice(),
+            swiglu_out.as_slice(),
+            n,
+        )
+        .expect("swiglu");
+        batch.commit_and_wait().expect("commit");
+
+        let got_fsq = fsq_out.read_vec::<bf16>(0, n).expect("read fsq");
+        let got_silu = silu_out.read_vec::<bf16>(0, n).expect("read silu");
+        let got_swiglu = swiglu_out.read_vec::<bf16>(0, n).expect("read swiglu");
+
+        for i in 0..n {
+            let f = got_fsq[i].to_f32();
+            let s = got_silu[i].to_f32();
+            let sw = got_swiglu[i].to_f32();
+            assert!(f.is_finite() && (-1.0..=1.0).contains(&f), "fsq[{i}]={f}");
+            assert!(s.is_finite(), "silu[{i}]={s}");
+            assert!(sw.is_finite(), "swiglu[{i}]={sw}");
+        }
+        assert_eq!(got_fsq[0].to_f32(), -1.0);
+        assert_eq!(got_fsq[n - 1].to_f32(), 1.0);
+        assert_eq!(got_silu[0].to_f32(), 0.0);
+        assert!((got_silu[n - 1].to_f32() - 1000.0).abs() <= 8.0);
+    }
 }

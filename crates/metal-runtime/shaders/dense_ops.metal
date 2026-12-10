@@ -911,7 +911,8 @@ kernel void swiglu_bf16(
 ) {
     if (gid >= count) return;
     float g = float(gate[gid]);
-    float s = g / (1.0f + exp(-g));
+    // Clamp negative exponent input so exp(-g) never overflows to +inf under -ffast-math.
+    float s = (g >= -80.0f) ? (g / (1.0f + precise::exp(-g))) : 0.0f;
     out[gid] = bfloat(s * float(up[gid]));
 }
 
@@ -923,7 +924,8 @@ kernel void silu_bf16(
 ) {
     if (gid >= count) return;
     float v = float(x[gid]);
-    out[gid] = bfloat(v / (1.0f + exp(-v)));
+    float s = (v >= -80.0f) ? (v / (1.0f + precise::exp(-v))) : 0.0f;
+    out[gid] = bfloat(s);
 }
 
 /// Finite Scalar Quantization nonlinearity: round(tanh(x) * scale) / scale.
@@ -935,7 +937,10 @@ kernel void fsq_tanh_round_bf16(
     uint gid [[thread_position_in_grid]]
 ) {
     if (gid >= count) return;
-    float h = tanh(float(x[gid]));
+    // Clamp to [-20, 20] before tanh: tanh(+-20) == +-1.0f in IEEE FP32, avoiding inf/inf = NaN
+    // under -ffast-math when |x| > 44.36.
+    float v = clamp(float(x[gid]), -20.0f, 20.0f);
+    float h = precise::tanh(v);
     float q = rint(h * scale) / scale;
     out[gid] = bfloat(q);
 }

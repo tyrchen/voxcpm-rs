@@ -2143,4 +2143,50 @@ mod tests {
         assert!(!streamed_samples.is_empty());
         assert!(stats_stream.audio_duration_secs > 0.5);
     }
+
+    #[test]
+    fn test_should_synthesize_ultimate_clone_cleanly_and_stop_on_time() {
+        let model = match VoxCpm2Model::from_pretrained("mlx-community/VoxCPM2-8bit") {
+            Ok(m) => m,
+            Err(_) => return,
+        };
+        let voice_dir = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
+            .join(".voxcpm/voices/tyr_studio_podcast");
+        if !voice_dir.exists() {
+            return;
+        }
+        let (ref_pcm, ref_sr) =
+            crate::audio::read_wav_mono(voice_dir.join("ref.wav")).expect("ref");
+        let (prompt_pcm, prompt_sr) =
+            crate::audio::read_wav_mono(voice_dir.join("prompt.wav")).expect("prompt");
+        let vp = VoicePrompt {
+            ref_audio: Some((ref_pcm, ref_sr)),
+            prompt_audio: Some((prompt_pcm, prompt_sr)),
+            prompt_text: Some(
+                "卡住的地方有两个：一个是 agent 开工时不知道的事，另一个是我。".into(),
+            ),
+            trim_silence_vad: true,
+        };
+        let req = SynthesisRequest::builder()
+            .text("你好！欢迎使用本地语音合成工具。")
+            .voice_prompt(vp)
+            .max_tokens(120)
+            .seed(42)
+            .build();
+        let (pcm, stats) = model.synthesize(&req).expect("ultimate clone synthesize");
+        assert!(!pcm.is_empty());
+        assert!(pcm.iter().all(|s| s.is_finite()));
+        assert!(
+            stats.audio_patches < 80,
+            "ultimate clone failed to stop on time: patches={}",
+            stats.audio_patches
+        );
+        let rms = (pcm
+            .iter()
+            .map(|&s| f64::from(s) * f64::from(s))
+            .sum::<f64>()
+            / pcm.len() as f64)
+            .sqrt();
+        assert!(rms > 0.01, "ultimate clone produced silence: rms={rms}");
+    }
 }
