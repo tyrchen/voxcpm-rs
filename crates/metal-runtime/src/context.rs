@@ -7,11 +7,12 @@ use std::{
     ptr::NonNull,
     sync::{
         Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
 use dispatch2::DispatchData;
+use half::{bf16, f16};
 use objc2::{rc::Retained, runtime::ProtocolObject, sel};
 use objc2_foundation::{NSObjectProtocol, NSString};
 use objc2_metal::{
@@ -22,6 +23,33 @@ use objc2_metal::{
 };
 
 use crate::{EMBEDDED_METALLIB_METAL3, EMBEDDED_METALLIB_METAL4, MetalError};
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for u8 {}
+    impl Sealed for u16 {}
+    impl Sealed for u32 {}
+    impl Sealed for u64 {}
+    impl Sealed for i32 {}
+    impl Sealed for i64 {}
+    impl Sealed for f32 {}
+    impl Sealed for half::bf16 {}
+    impl Sealed for half::f16 {}
+}
+
+/// Sealed marker trait for plain-old-data GPU element types that have no uninitialized padding
+/// bytes and accept any bit pattern safely.
+pub trait PodElement: sealed::Sealed + Copy + Default + 'static {}
+
+impl PodElement for u8 {}
+impl PodElement for u16 {}
+impl PodElement for u32 {}
+impl PodElement for u64 {}
+impl PodElement for i32 {}
+impl PodElement for i64 {}
+impl PodElement for f32 {}
+impl PodElement for bf16 {}
+impl PodElement for f16 {}
 
 /// Shared Metal GPU device, command queue, embedded AOT shader library, and pipeline cache.
 pub struct MetalContext {
@@ -176,21 +204,22 @@ impl MetalContext {
     /// # Errors
     /// Returns [`MetalError::Init`] or [`MetalError::Shape`] if allocation or write fails.
     pub fn buffer_from_bytes(&self, bytes: &[u8]) -> Result<MetalBuffer, MetalError> {
-        let buf = self.alloc_buffer(bytes.len())?;
+        let mut buf = self.alloc_buffer(bytes.len())?;
         if !bytes.is_empty() {
             buf.write_bytes(0, bytes)?;
         }
         Ok(buf)
     }
 
-    /// Allocates a unified-memory `MTLBuffer` initialized with `slice` of `T`.
+    /// Allocates a unified-memory `MTLBuffer` initialized with `slice` of [`PodElement`].
     ///
     /// # Errors
     /// Returns [`MetalError::Init`] or [`MetalError::Shape`] if allocation or write fails.
-    pub fn buffer_from_slice<T: Copy>(&self, slice: &[T]) -> Result<MetalBuffer, MetalError> {
+    pub fn buffer_from_slice<T: PodElement>(&self, slice: &[T]) -> Result<MetalBuffer, MetalError> {
         let byte_len = std::mem::size_of_val(slice);
-        let buf = self.alloc_buffer(byte_len)?;
+        let mut buf = self.alloc_buffer(byte_len)?;
         if byte_len > 0 {
+            // SAFETY: `T: PodElement` has no uninitialized padding bytes.
             let src = unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), byte_len) };
             buf.write_bytes(0, src)?;
         }
@@ -211,6 +240,7 @@ impl MetalContext {
         if !self.supports_residency_sets {
             return Ok(MetalResidencySet {
                 set: None,
+                requested: AtomicBool::new(false),
                 total_bytes: 0,
             });
         }
@@ -224,6 +254,7 @@ impl MetalContext {
             .map_err(|e| MetalError::Init(format!("failed to create MTLResidencySet: {e}")))?;
         Ok(MetalResidencySet {
             set: Some(set),
+            requested: AtomicBool::new(false),
             total_bytes: 0,
         })
     }
@@ -282,7 +313,11 @@ impl MetalContext {
         let enc = cmd.computeCommandEncoder().ok_or_else(|| {
             MetalError::Init("failed to create MTLComputeCommandEncoder".to_owned())
         })?;
-        Ok(CommandBatch { cmd, enc })
+        Ok(CommandBatch {
+            cmd,
+            enc,
+            ended: false,
+        })
     }
 }
 
@@ -330,11 +365,11 @@ impl MetalBuffer {
         unsafe { std::slice::from_raw_parts_mut(ptr, self.byte_len) }
     }
 
-    /// Zero-fills `byte_len` bytes starting at `byte_offset`.
+    /// Zero-fills `len` bytes starting at `byte_offset`.
     ///
     /// # Errors
     /// Returns [`MetalError::Shape`] if `byte_offset + len > self.byte_len`.
-    pub fn zero_range(&self, byte_offset: usize, len: usize) -> Result<(), MetalError> {
+    pub fn zero_range(&mut self, byte_offset: usize, len: usize) -> Result<(), MetalError> {
         let end = byte_offset
             .checked_add(len)
             .ok_or_else(|| MetalError::Shape("zero_range offset overflow".to_owned()))?;
@@ -346,7 +381,7 @@ impl MetalBuffer {
         }
         if len > 0 {
             let ptr = self.raw.contents().as_ptr().cast::<u8>();
-            // SAFETY: Bounds verified above; shared UMA buffer is CPU-writable.
+            // SAFETY: `&mut self` guarantees exclusive CPU access and bounds are verified above.
             unsafe {
                 std::ptr::write_bytes(ptr.add(byte_offset), 0, len);
             }
@@ -358,7 +393,7 @@ impl MetalBuffer {
     ///
     /// # Errors
     /// Returns [`MetalError::Shape`] if `byte_offset + data.len() > byte_len`.
-    pub fn write_bytes(&self, byte_offset: usize, data: &[u8]) -> Result<(), MetalError> {
+    pub fn write_bytes(&mut self, byte_offset: usize, data: &[u8]) -> Result<(), MetalError> {
         let end = byte_offset
             .checked_add(data.len())
             .ok_or_else(|| MetalError::Shape("write_bytes offset overflow".to_owned()))?;
@@ -371,7 +406,7 @@ impl MetalBuffer {
         }
         if !data.is_empty() {
             let ptr = self.raw.contents().as_ptr().cast::<u8>();
-            // SAFETY: Bounds verified above; `data` and `self` do not alias.
+            // SAFETY: `&mut self` guarantees exclusive CPU access; `data` and `self` do not alias.
             unsafe {
                 std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.add(byte_offset), data.len());
             }
@@ -384,7 +419,7 @@ impl MetalBuffer {
     /// # Errors
     /// Returns [`MetalError::Shape`] on bounds overflow.
     pub fn copy_from(
-        &self,
+        &mut self,
         dst_offset: usize,
         src: &MetalBuffer,
         src_offset: usize,
@@ -406,19 +441,23 @@ impl MetalBuffer {
         if byte_len > 0 {
             let dst_ptr = self.raw.contents().as_ptr().cast::<u8>();
             let src_ptr = src.raw.contents().as_ptr().cast::<u8>();
-            // SAFETY: Bounds verified above; `std::ptr::copy` handles potential overlap safely.
+            // SAFETY: `&mut self` prevents aliasing with `src`; bounds are verified above.
             unsafe {
-                std::ptr::copy(src_ptr.add(src_offset), dst_ptr.add(dst_offset), byte_len);
+                std::ptr::copy_nonoverlapping(
+                    src_ptr.add(src_offset),
+                    dst_ptr.add(dst_offset),
+                    byte_len,
+                );
             }
         }
         Ok(())
     }
 
-    /// Reads `count` elements of `T` into a new `Vec<T>` starting at `byte_offset`.
+    /// Reads `count` elements of [`PodElement`] `T` into a new `Vec<T>` starting at `byte_offset`.
     ///
     /// # Errors
     /// Returns [`MetalError::Shape`] on bounds overflow.
-    pub fn read_vec<T: Copy + Default>(
+    pub fn read_vec<T: PodElement>(
         &self,
         byte_offset: usize,
         count: usize,
@@ -438,7 +477,7 @@ impl MetalBuffer {
         let mut out = vec![T::default(); count];
         if bytes > 0 {
             let ptr = self.raw.contents().as_ptr().cast::<u8>();
-            // SAFETY: Bounds verified above; destination is freshly allocated.
+            // SAFETY: Bounds verified above; `T: PodElement` accepts any bit pattern.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     ptr.add(byte_offset),
@@ -450,13 +489,17 @@ impl MetalBuffer {
         Ok(out)
     }
 
-    /// Writes a typed slice `T` starting at `byte_offset`.
+    /// Writes a typed slice of [`PodElement`] `T` starting at `byte_offset`.
     ///
     /// # Errors
     /// Returns [`MetalError::Shape`] on bounds overflow.
-    pub fn write_slice<T: Copy>(&self, byte_offset: usize, slice: &[T]) -> Result<(), MetalError> {
+    pub fn write_slice<T: PodElement>(
+        &mut self,
+        byte_offset: usize,
+        slice: &[T],
+    ) -> Result<(), MetalError> {
         let bytes = std::mem::size_of_val(slice);
-        // SAFETY: `T: Copy` has a valid byte representation of `bytes` bytes.
+        // SAFETY: `T: PodElement` has no uninitialized padding bytes.
         let raw = unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), bytes) };
         self.write_bytes(byte_offset, raw)
     }
@@ -465,6 +508,7 @@ impl MetalBuffer {
 /// Manages GPU residency (`MTLResidencySet`) for persistent model weights and static KV caches.
 pub struct MetalResidencySet {
     set: Option<Retained<ProtocolObject<dyn MTLResidencySet>>>,
+    requested: AtomicBool,
     total_bytes: u64,
 }
 
@@ -479,6 +523,16 @@ impl std::fmt::Debug for MetalResidencySet {
 
 unsafe impl Send for MetalResidencySet {}
 unsafe impl Sync for MetalResidencySet {}
+
+impl Drop for MetalResidencySet {
+    fn drop(&mut self) {
+        if *self.requested.get_mut()
+            && let Some(set) = &self.set
+        {
+            set.endResidency();
+        }
+    }
+}
 
 impl MetalResidencySet {
     /// Adds `buf` to the residency set.
@@ -497,6 +551,16 @@ impl MetalResidencySet {
         if let Some(set) = &self.set {
             set.commit();
             set.requestResidency();
+            self.requested.store(true, Ordering::Release);
+        }
+    }
+
+    /// Releases GPU residency for this set (also called automatically on drop).
+    pub fn end_residency(&self) {
+        if self.requested.swap(false, Ordering::AcqRel)
+            && let Some(set) = &self.set
+        {
+            set.endResidency();
         }
     }
 
@@ -513,16 +577,13 @@ impl MetalResidencySet {
     }
 }
 
-/// A borrowed view (`buffer`, `offset`, `len`) into a [`ScratchArena`] or standalone
-/// [`MetalBuffer`].
+/// A bounds-validated borrowed view (`buffer`, `offset`, `len`) into a [`ScratchArena`] or
+/// standalone [`MetalBuffer`].
 #[derive(Debug, Clone, Copy)]
 pub struct BufferSlice<'a> {
-    /// Backing Metal buffer.
-    pub buffer: &'a MetalBuffer,
-    /// Byte offset inside `buffer`.
-    pub offset: usize,
-    /// Logical byte length.
-    pub len: usize,
+    buffer: &'a MetalBuffer,
+    offset: usize,
+    len: usize,
 }
 
 impl<'a> BufferSlice<'a> {
@@ -534,6 +595,30 @@ impl<'a> BufferSlice<'a> {
             offset: 0,
             len: buffer.byte_len(),
         }
+    }
+
+    /// Underlying [`MetalBuffer`].
+    #[must_use]
+    pub const fn buffer(&self) -> &'a MetalBuffer {
+        self.buffer
+    }
+
+    /// Byte offset inside the backing buffer.
+    #[must_use]
+    pub const fn offset(&self) -> usize {
+        self.offset
+    }
+
+    /// Logical byte length of this slice.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether this slice has zero byte length.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     /// Creates a bounds-checked sub-slice starting at `rel_offset` with length `len`.
@@ -561,11 +646,12 @@ impl<'a> BufferSlice<'a> {
         })
     }
 
-    /// Reads `count` elements of `T` from this slice starting at relative byte offset 0.
+    /// Reads `count` elements of [`PodElement`] `T` from this slice starting at relative byte
+    /// offset 0.
     ///
     /// # Errors
     /// Returns [`MetalError::Shape`] on bounds overflow.
-    pub fn read_vec<T: Copy + Default>(&self, count: usize) -> Result<Vec<T>, MetalError> {
+    pub fn read_vec<T: PodElement>(&self, count: usize) -> Result<Vec<T>, MetalError> {
         let bytes = count
             .checked_mul(std::mem::size_of::<T>())
             .ok_or_else(|| MetalError::Shape("slice read_vec size overflow".to_owned()))?;
@@ -581,8 +667,9 @@ impl<'a> BufferSlice<'a> {
 
 /// Pre-allocated bump-reset scratch arena inside a single `MTLBuffer` (zero runtime allocations).
 ///
-/// Uses an interior atomic bump cursor so multiple [`BufferSlice`] views into the same fixed
-/// backing buffer can coexist cleanly across nested layer dispatches without reallocating.
+/// Uses an interior atomic bump cursor with CAS synchronization so multiple [`BufferSlice`] views
+/// into the same fixed backing buffer can coexist cleanly across nested layer dispatches without
+/// reallocating.
 #[derive(Debug)]
 pub struct ScratchArena {
     buf: MetalBuffer,
@@ -603,18 +690,18 @@ impl ScratchArena {
 
     /// Resets the bump cursor to 0 without freeing or reallocating GPU memory.
     pub fn reset(&self) {
-        self.cursor.store(0, Ordering::Relaxed);
+        self.cursor.store(0, Ordering::Release);
     }
 
     /// Current cursor offset (for scoped save/restore).
     #[must_use]
     pub fn mark(&self) -> usize {
-        self.cursor.load(Ordering::Relaxed)
+        self.cursor.load(Ordering::Acquire)
     }
 
     /// Restores the bump cursor to a previously saved mark.
     pub fn restore(&self, mark: usize) {
-        self.cursor.store(mark, Ordering::Relaxed);
+        self.cursor.store(mark, Ordering::Release);
     }
 
     /// Allocates a 256-byte-aligned region of `byte_len` bytes and returns its byte offset.
@@ -622,19 +709,25 @@ impl ScratchArena {
     /// # Errors
     /// Returns [`MetalError::Shape`] if the arena capacity would be exceeded.
     pub fn alloc(&self, byte_len: usize) -> Result<usize, MetalError> {
-        let cur = self.cursor.load(Ordering::Relaxed);
-        let aligned = (cur + 255) & !255;
-        let end = aligned
-            .checked_add(byte_len.max(16))
-            .ok_or_else(|| MetalError::Shape("ScratchArena offset overflow".to_owned()))?;
-        if end > self.buf.byte_len() {
-            return Err(MetalError::Shape(format!(
-                "ScratchArena overflow: need {end} bytes, capacity {} bytes",
-                self.buf.byte_len()
-            )));
-        }
-        self.cursor.store(end, Ordering::Relaxed);
-        Ok(aligned)
+        let mut aligned_out = 0usize;
+        let alloc_size = byte_len.max(16);
+        let cap = self.buf.byte_len();
+        self.cursor
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                let aligned = cur.checked_add(255)? & !255;
+                let end = aligned.checked_add(alloc_size)?;
+                if end > cap {
+                    return None;
+                }
+                aligned_out = aligned;
+                Some(end)
+            })
+            .map_err(|cur| {
+                MetalError::Shape(format!(
+                    "ScratchArena overflow: cursor={cur} req={byte_len} capacity={cap} bytes"
+                ))
+            })?;
+        Ok(aligned_out)
     }
 
     /// Allocates a 256-byte-aligned [`BufferSlice`] of `byte_len` bytes directly from the arena.
@@ -672,14 +765,29 @@ impl ScratchArena {
 }
 
 /// Encodes many compute dispatches into a single `MTLCommandBuffer` and commits once.
+///
+/// Automatically ends compute encoding on drop if an early error prevents calling
+/// [`Self::commit_and_wait`], upholding Apple Metal's command-encoder lifecycle contract.
 pub struct CommandBatch {
     cmd: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
     enc: Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
+    ended: bool,
 }
 
 impl std::fmt::Debug for CommandBatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CommandBatch").finish()
+        f.debug_struct("CommandBatch")
+            .field("ended", &self.ended)
+            .finish()
+    }
+}
+
+impl Drop for CommandBatch {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.enc.endEncoding();
+            self.ended = true;
+        }
     }
 }
 
@@ -689,11 +797,17 @@ impl CommandBatch {
         self.enc.setComputePipelineState(pso);
     }
 
-    /// Binds a buffer at `index` with `offset`.
-    pub fn set_buffer(&self, index: usize, buf: &MetalBuffer, offset: usize) {
+    /// Binds a buffer at `index` with validated `offset`.
+    pub(crate) fn set_buffer(&self, index: usize, buf: &MetalBuffer, offset: usize) {
+        debug_assert!(
+            offset <= buf.byte_len(),
+            "set_buffer offset {offset} > byte_len {}",
+            buf.byte_len()
+        );
+        let safe_offset = offset.min(buf.byte_len());
         unsafe {
             self.enc
-                .setBuffer_offset_atIndex(Some(buf.raw()), offset, index);
+                .setBuffer_offset_atIndex(Some(buf.raw()), safe_offset, index);
         }
     }
 
@@ -703,7 +817,7 @@ impl CommandBatch {
     }
 
     /// Binds inline scalar bytes (`constant T&`) at `index`.
-    pub fn set_bytes<T: Copy>(&self, index: usize, val: &T) {
+    pub fn set_bytes<T: PodElement>(&self, index: usize, val: &T) {
         let ptr = NonNull::from(val).cast::<c_void>();
         unsafe {
             self.enc
@@ -745,7 +859,8 @@ impl CommandBatch {
     ///
     /// # Errors
     /// Returns [`MetalError::CommandBuffer`] if Metal reports a GPU execution error.
-    pub fn commit_and_wait(self) -> Result<(), MetalError> {
+    pub fn commit_and_wait(mut self) -> Result<(), MetalError> {
+        self.ended = true;
         self.enc.endEncoding();
         self.cmd.commit();
         self.cmd.waitUntilCompleted();

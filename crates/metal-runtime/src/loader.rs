@@ -72,15 +72,25 @@ impl SafetensorsReader {
 
         for (file_idx, path) in paths.iter().enumerate() {
             let mut f = File::open(path)?;
+            let file_len = f.metadata()?.len();
             let mut len_buf = [0u8; 8];
             f.read_exact(&mut len_buf)?;
             let hdr_len = usize::try_from(u64::from_le_bytes(len_buf)).map_err(|_| {
                 MetalError::Safetensors(format!("header length overflow in {}", path.display()))
             })?;
-            // Guard against corrupt/hostile headers (> 256 MiB).
+            // Guard against corrupt/hostile headers (> 256 MiB or exceeding file length).
             if hdr_len == 0 || hdr_len > 256 * 1024 * 1024 {
                 return Err(MetalError::Safetensors(format!(
                     "unreasonable safetensors header length {hdr_len} in {}",
+                    path.display()
+                )));
+            }
+            let data_start = 8u64
+                .checked_add(hdr_len as u64)
+                .ok_or_else(|| MetalError::Safetensors("header offset overflow".to_owned()))?;
+            if data_start > file_len {
+                return Err(MetalError::Safetensors(format!(
+                    "header end {data_start} exceeds file length {file_len} in {}",
                     path.display()
                 )));
             }
@@ -93,9 +103,6 @@ impl SafetensorsReader {
                         path.display()
                     ))
                 })?;
-            let data_start = 8u64
-                .checked_add(hdr_len as u64)
-                .ok_or_else(|| MetalError::Safetensors("header offset overflow".to_owned()))?;
 
             for (name, val) in raw_map {
                 if name == "__metadata__" {
@@ -115,6 +122,26 @@ impl SafetensorsReader {
                     .ok_or_else(|| {
                         MetalError::Safetensors(format!("tensor offset overflow for '{name}'"))
                     })?;
+                let abs_end = abs_offset.checked_add(byte_len as u64).ok_or_else(|| {
+                    MetalError::Safetensors(format!("tensor end offset overflow for '{name}'"))
+                })?;
+                if abs_end > file_len {
+                    return Err(MetalError::Safetensors(format!(
+                        "tensor '{name}' range [{abs_offset}..{abs_end}] exceeds file length \
+                         {file_len} in {}",
+                        path.display()
+                    )));
+                }
+                if let Some(elem_bytes) = dtype_byte_width(&entry.dtype) {
+                    let expected_bytes = checked_tensor_bytes(&name, &entry.shape, elem_bytes)?;
+                    if byte_len != expected_bytes {
+                        return Err(MetalError::Safetensors(format!(
+                            "tensor '{name}' byte_len {byte_len} != expected {expected_bytes} for \
+                             shape {:?} dtype {}",
+                            entry.shape, entry.dtype
+                        )));
+                    }
+                }
                 tensors.insert(
                     name,
                     TensorInfo {
@@ -236,18 +263,32 @@ impl SafetensorsReader {
 
         let (raw, info) = self.read_raw_bytes(name)?;
         let bf16_vals: Vec<bf16> = match info.dtype.as_str() {
-            "F32" => raw
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| bf16::from_f32(f32::from_le_bytes(*c)))
-                .collect(),
-            "F16" => raw
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| bf16::from_f32(f16::from_le_bytes(*c).to_f32()))
-                .collect(),
+            "F32" => {
+                let (chunks, rem) = raw.as_chunks::<4>();
+                if !rem.is_empty() {
+                    return Err(MetalError::Safetensors(format!(
+                        "tensor '{name}' F32 payload length {} not divisible by 4",
+                        raw.len()
+                    )));
+                }
+                chunks
+                    .iter()
+                    .map(|c| bf16::from_f32(f32::from_le_bytes(*c)))
+                    .collect()
+            }
+            "F16" => {
+                let (chunks, rem) = raw.as_chunks::<2>();
+                if !rem.is_empty() {
+                    return Err(MetalError::Safetensors(format!(
+                        "tensor '{name}' F16 payload length {} not divisible by 2",
+                        raw.len()
+                    )));
+                }
+                chunks
+                    .iter()
+                    .map(|c| bf16::from_f32(f16::from_le_bytes(*c).to_f32()))
+                    .collect()
+            }
             other => {
                 return Err(MetalError::Safetensors(format!(
                     "tensor '{name}' has unsupported dtype '{other}' for BF16 load"
@@ -295,24 +336,42 @@ impl SafetensorsReader {
     pub fn load_f32_vec(&self, name: &str) -> Result<(Vec<f32>, Vec<usize>), MetalError> {
         let (raw, info) = self.read_raw_bytes(name)?;
         let vals: Vec<f32> = match info.dtype.as_str() {
-            "F32" => raw
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| f32::from_le_bytes(*c))
-                .collect(),
-            "BF16" => raw
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| bf16::from_le_bytes(*c).to_f32())
-                .collect(),
-            "F16" => raw
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| f16::from_le_bytes(*c).to_f32())
-                .collect(),
+            "F32" => {
+                let (chunks, rem) = raw.as_chunks::<4>();
+                if !rem.is_empty() {
+                    return Err(MetalError::Safetensors(format!(
+                        "tensor '{name}' F32 payload length {} not divisible by 4",
+                        raw.len()
+                    )));
+                }
+                chunks.iter().map(|c| f32::from_le_bytes(*c)).collect()
+            }
+            "BF16" => {
+                let (chunks, rem) = raw.as_chunks::<2>();
+                if !rem.is_empty() {
+                    return Err(MetalError::Safetensors(format!(
+                        "tensor '{name}' BF16 payload length {} not divisible by 2",
+                        raw.len()
+                    )));
+                }
+                chunks
+                    .iter()
+                    .map(|c| bf16::from_le_bytes(*c).to_f32())
+                    .collect()
+            }
+            "F16" => {
+                let (chunks, rem) = raw.as_chunks::<2>();
+                if !rem.is_empty() {
+                    return Err(MetalError::Safetensors(format!(
+                        "tensor '{name}' F16 payload length {} not divisible by 2",
+                        raw.len()
+                    )));
+                }
+                chunks
+                    .iter()
+                    .map(|c| f16::from_le_bytes(*c).to_f32())
+                    .collect()
+            }
             other => {
                 return Err(MetalError::Safetensors(format!(
                     "tensor '{name}' has unsupported dtype '{other}' for F32 vec load"
@@ -325,22 +384,40 @@ impl SafetensorsReader {
     /// Loads tensor `name` as a host `Vec<i32>` (`I32` or `I64` safetensors dtype).
     ///
     /// # Errors
-    /// Returns [`MetalError`] on missing key or unsupported dtype.
+    /// Returns [`MetalError`] on missing key, unsupported dtype, or integer overflow.
     pub fn load_i32_vec(&self, name: &str) -> Result<(Vec<i32>, Vec<usize>), MetalError> {
         let (raw, info) = self.read_raw_bytes(name)?;
         let vals: Vec<i32> = match info.dtype.as_str() {
-            "I32" => raw
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| i32::from_le_bytes(*c))
-                .collect(),
-            "I64" => raw
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|c| i64::from_le_bytes(*c) as i32)
-                .collect(),
+            "I32" => {
+                let (chunks, rem) = raw.as_chunks::<4>();
+                if !rem.is_empty() {
+                    return Err(MetalError::Safetensors(format!(
+                        "tensor '{name}' I32 payload length {} not divisible by 4",
+                        raw.len()
+                    )));
+                }
+                chunks.iter().map(|c| i32::from_le_bytes(*c)).collect()
+            }
+            "I64" => {
+                let (chunks, rem) = raw.as_chunks::<8>();
+                if !rem.is_empty() {
+                    return Err(MetalError::Safetensors(format!(
+                        "tensor '{name}' I64 payload length {} not divisible by 8",
+                        raw.len()
+                    )));
+                }
+                chunks
+                    .iter()
+                    .map(|c| {
+                        let v = i64::from_le_bytes(*c);
+                        i32::try_from(v).map_err(|_| {
+                            MetalError::Safetensors(format!(
+                                "tensor '{name}' I64 value {v} out of i32 range"
+                            ))
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            }
             other => {
                 return Err(MetalError::Safetensors(format!(
                     "tensor '{name}' has unsupported dtype '{other}' for I32 vec load"
@@ -467,6 +544,12 @@ impl LinearWeight {
                 reader.load_bf16_buffer(&scales_key, ctx, residency.as_deref_mut())?;
             let (z_buf, z_shape) =
                 reader.load_bf16_buffer(&biases_key, ctx, residency.as_deref_mut())?;
+            if w_info.dtype != "U32" {
+                return Err(MetalError::Shape(format!(
+                    "'{weight_key}' quantized weight must have dtype U32, got '{}'",
+                    w_info.dtype
+                )));
+            }
             if s_shape != z_shape {
                 return Err(MetalError::Shape(format!(
                     "'{prefix}' scales {s_shape:?} != biases {z_shape:?}"
@@ -476,6 +559,11 @@ impl LinearWeight {
                 return Err(MetalError::Shape(format!(
                     "'{weight_key}' expected rows={out_features}, got {:?}",
                     w_info.shape
+                )));
+            }
+            if s_shape.len() != 2 || s_shape[0] != out_features {
+                return Err(MetalError::Shape(format!(
+                    "'{scales_key}' expected rows={out_features}, got {s_shape:?}"
                 )));
             }
             let (group_size, bits) = infer_quant_params(
@@ -579,6 +667,12 @@ impl EmbeddingWeight {
                 reader.load_bf16_buffer(&scales_key, ctx, residency.as_deref_mut())?;
             let (z_buf, z_shape) =
                 reader.load_bf16_buffer(&biases_key, ctx, residency.as_deref_mut())?;
+            if w_info.dtype != "U32" {
+                return Err(MetalError::Shape(format!(
+                    "'{weight_key}' quantized embedding must have dtype U32, got '{}'",
+                    w_info.dtype
+                )));
+            }
             if s_shape != z_shape {
                 return Err(MetalError::Shape(format!(
                     "'{prefix}' scales {s_shape:?} != biases {z_shape:?}"
@@ -588,6 +682,11 @@ impl EmbeddingWeight {
                 return Err(MetalError::Shape(format!(
                     "'{weight_key}' expected vocab_size={vocab_size}, got {:?}",
                     w_info.shape
+                )));
+            }
+            if s_shape.len() != 2 || s_shape[0] != vocab_size {
+                return Err(MetalError::Shape(format!(
+                    "'{scales_key}' expected vocab_size={vocab_size}, got {s_shape:?}"
                 )));
             }
             let (group_size, bits) = infer_quant_params(
@@ -652,8 +751,11 @@ fn infer_quant_params(
         )));
     };
 
-    let bits = if in_features > 0 && (packed_cols * 32).is_multiple_of(in_features) {
-        (packed_cols * 32) / in_features
+    let packed_bits = packed_cols.checked_mul(32).ok_or_else(|| {
+        MetalError::Shape(format!("'{key}' packed_cols overflow ({packed_cols} * 32)"))
+    })?;
+    let bits = if in_features > 0 && packed_bits.is_multiple_of(in_features) {
+        packed_bits / in_features
     } else if let Some(b) = default_bits {
         b
     } else {
@@ -672,5 +774,39 @@ fn infer_quant_params(
             "'{key}' unsupported group_size {group_size} for in_features={in_features}"
         )));
     }
+    if n_groups != in_features / group_size || packed_bits != in_features.saturating_mul(bits) {
+        return Err(MetalError::Shape(format!(
+            "'{key}' quantized layout mismatch: in_features={in_features} group_size={group_size} \
+             bits={bits} scales={scales_shape:?} weight={weight_shape:?}"
+        )));
+    }
     Ok((group_size, bits))
+}
+
+fn dtype_byte_width(dtype: &str) -> Option<usize> {
+    match dtype {
+        "BOOL" | "U8" | "I8" | "F8_E5M2" | "F8_E4M3" => Some(1),
+        "F16" | "BF16" | "I16" | "U16" => Some(2),
+        "F32" | "I32" | "U32" => Some(4),
+        "F64" | "I64" | "U64" => Some(8),
+        _ => None,
+    }
+}
+
+fn checked_tensor_bytes(
+    name: &str,
+    shape: &[usize],
+    elem_bytes: usize,
+) -> Result<usize, MetalError> {
+    let mut numel = 1usize;
+    for &dim in shape {
+        numel = numel.checked_mul(dim).ok_or_else(|| {
+            MetalError::Safetensors(format!("tensor '{name}' shape overflow: {shape:?}"))
+        })?;
+    }
+    numel.checked_mul(elem_bytes).ok_or_else(|| {
+        MetalError::Safetensors(format!(
+            "tensor '{name}' byte length overflow for shape {shape:?}"
+        ))
+    })
 }

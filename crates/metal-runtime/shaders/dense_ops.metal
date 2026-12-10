@@ -30,16 +30,20 @@ kernel void bf16_gemv(
     device const bfloat* w_row = w + (ulong)row * (ulong)k_dim;
     float acc = 0.0f;
 
-    uint k4 = k_dim / 4;
-    for (uint i = tiisg; i < k4; i += 32) {
-        uint base = i * 4;
-        bfloat4 xb = *reinterpret_cast<device const bfloat4*>(x + base);
-        bfloat4 wb = *reinterpret_cast<device const bfloat4*>(w_row + base);
-        acc += dot(float4(xb), float4(wb));
-    }
-    uint rem = k4 * 4 + tiisg;
-    if (rem < k_dim) {
-        acc += float(x[rem]) * float(w_row[rem]);
+    bool vec_aligned = ((k_dim & 3u) == 0u) &&
+        ((((ulong)x | (ulong)w_row) & 7ul) == 0ul);
+    if (vec_aligned) {
+        uint k4 = k_dim / 4;
+        for (uint i = tiisg; i < k4; i += 32) {
+            uint base = i * 4;
+            bfloat4 xb = *reinterpret_cast<device const bfloat4*>(x + base);
+            bfloat4 wb = *reinterpret_cast<device const bfloat4*>(w_row + base);
+            acc += dot(float4(xb), float4(wb));
+        }
+    } else {
+        for (uint i = tiisg; i < k_dim; i += 32) {
+            acc = fma(float(x[i]), float(w_row[i]), acc);
+        }
     }
     acc = simd_sum(acc);
     if (tiisg == 0) {

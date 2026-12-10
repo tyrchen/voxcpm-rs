@@ -56,7 +56,8 @@ pub enum MetalError {
 }
 
 pub use context::{
-    BufferSlice, CommandBatch, MetalBuffer, MetalContext, MetalResidencySet, ScratchArena,
+    BufferSlice, CommandBatch, MetalBuffer, MetalContext, MetalResidencySet, PodElement,
+    ScratchArena,
 };
 pub use loader::{EmbeddingWeight, LinearWeight, LoraWeights, SafetensorsReader, TensorInfo};
 pub use ops::MetalOps;

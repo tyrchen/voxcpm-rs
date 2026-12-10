@@ -105,7 +105,7 @@ kernel void sdpa_causal_gqa_bf16(
         acc[j] = 0.0f;
     }
 
-    float running_max = -INFINITY;
+    float running_max = 0.0f;
     float running_sum = 0.0f;
 
     for (uint k_pos = 0; k_pos < max_k; ++k_pos) {
@@ -119,8 +119,8 @@ kernel void sdpa_causal_gqa_bf16(
             }
         }
         float score = simd_sum(dot_val) * scale;
-        float new_max = max(running_max, score);
-        float alpha = exp(running_max - new_max);
+        float new_max = (k_pos == 0) ? score : max(running_max, score);
+        float alpha = (k_pos == 0) ? 0.0f : exp(running_max - new_max);
         float w = exp(score - new_max);
         running_sum = fma(running_sum, alpha, w);
         running_max = new_max;
@@ -183,7 +183,7 @@ kernel void sdpa_full_bf16(
         acc[j] = 0.0f;
     }
 
-    float running_max = -INFINITY;
+    float running_max = 0.0f;
     float running_sum = 0.0f;
 
     for (uint k_pos = 0; k_pos < seq_len; ++k_pos) {
@@ -197,8 +197,8 @@ kernel void sdpa_full_bf16(
             }
         }
         float score = simd_sum(dot_val) * scale;
-        float new_max = max(running_max, score);
-        float alpha = exp(running_max - new_max);
+        float new_max = (k_pos == 0) ? score : max(running_max, score);
+        float alpha = (k_pos == 0) ? 0.0f : exp(running_max - new_max);
         float w = exp(score - new_max);
         running_sum = fma(running_sum, alpha, w);
         running_max = new_max;

@@ -81,9 +81,31 @@ impl MetalLinear {
         self.weight.out_features()
     }
 
-    /// Attaches or replaces an optional runtime LoRA adapter.
-    pub fn set_lora(&mut self, adapter: Option<LoraWeights>) {
+    /// Validates that a LoRA adapter's dimensions match this linear layer.
+    pub fn validate_lora(&self, name: &str, adapter: &LoraWeights) -> Result<()> {
+        if adapter.in_features != self.in_features() || adapter.out_features != self.out_features()
+        {
+            return Err(VoxCpmError::Weight {
+                key: name.to_owned(),
+                message: format!(
+                    "LoRA adapter shape mismatch: adapter=({}->{}) != layer=({}->{})",
+                    adapter.in_features,
+                    adapter.out_features,
+                    self.in_features(),
+                    self.out_features()
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Attaches or replaces an optional runtime LoRA adapter after verifying dimensions.
+    pub fn set_lora(&mut self, adapter: Option<LoraWeights>) -> Result<()> {
+        if let Some(ref a) = adapter {
+            self.validate_lora("linear", a)?;
+        }
         self.lora = adapter;
+        Ok(())
     }
 
     /// Encodes `y[m, N] = x[m, K] @ W^T (+ bias) (+ lora(x))` into `batch`.
@@ -248,6 +270,19 @@ impl MetalLongRoPe {
                 .filter(|r| !r.long_factor.is_empty())
                 .map_or_else(|| vec![1.0; half_dim], |r| r.long_factor.clone())
         };
+
+        if inv_freq.len() != half_dim
+            || short_factor.len() != half_dim
+            || long_factor.len() != half_dim
+        {
+            return Err(VoxCpmError::Config(format!(
+                "LongRoPE factor length mismatch at '{prefix}': expected {half_dim}, got \
+                 inv_freq={}, short_factor={}, long_factor={}",
+                inv_freq.len(),
+                short_factor.len(),
+                long_factor.len()
+            )));
+        }
 
         let orig_max = config.original_max_position_embeddings().max(2);
         let scale = (config.max_position_embeddings as f64) / (orig_max as f64);
@@ -418,8 +453,8 @@ impl MetalLayerKvCache {
             .checked_mul(self.kv_stride)
             .and_then(|v| v.checked_mul(2))
             .ok_or_else(|| VoxCpmError::InvalidInput("KV cache byte overflow".into()))?;
-        let new_k = ctx.alloc_buffer(new_bytes)?;
-        let new_v = ctx.alloc_buffer(new_bytes)?;
+        let mut new_k = ctx.alloc_buffer(new_bytes)?;
+        let mut new_v = ctx.alloc_buffer(new_bytes)?;
         let used_bytes = self.len * self.kv_stride * 2;
         if used_bytes > 0 {
             new_k.copy_from(0, &self.k_buf, 0, used_bytes)?;
@@ -589,31 +624,10 @@ impl MetalAttention {
 
         let q_bytes = seq_len * q_stride * 2;
         let kv_bytes = seq_len * kv_stride * 2;
-        let q_off = arena.alloc(q_bytes)?;
-        let k_off = arena.alloc(kv_bytes)?;
-        let v_off = arena.alloc(kv_bytes)?;
-        let attn_off = arena.alloc(q_bytes)?;
-
-        let q_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: q_off,
-            len: q_bytes,
-        };
-        let k_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: k_off,
-            len: kv_bytes,
-        };
-        let v_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: v_off,
-            len: kv_bytes,
-        };
-        let attn_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: attn_off,
-            len: q_bytes,
-        };
+        let q_slice = arena.alloc_slice(q_bytes)?;
+        let k_slice = arena.alloc_slice(kv_bytes)?;
+        let v_slice = arena.alloc_slice(kv_bytes)?;
+        let attn_slice = arena.alloc_slice(q_bytes)?;
 
         self.q_proj
             .forward(ops, batch, arena, x, q_slice, seq_len)?;
@@ -700,31 +714,10 @@ impl MetalAttention {
 
         let q_bytes = rows * q_stride * 2;
         let kv_bytes = rows * kv_stride * 2;
-        let q_off = arena.alloc(q_bytes)?;
-        let k_off = arena.alloc(kv_bytes)?;
-        let v_off = arena.alloc(kv_bytes)?;
-        let attn_off = arena.alloc(q_bytes)?;
-
-        let q_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: q_off,
-            len: q_bytes,
-        };
-        let k_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: k_off,
-            len: kv_bytes,
-        };
-        let v_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: v_off,
-            len: kv_bytes,
-        };
-        let attn_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: attn_off,
-            len: q_bytes,
-        };
+        let q_slice = arena.alloc_slice(q_bytes)?;
+        let k_slice = arena.alloc_slice(kv_bytes)?;
+        let v_slice = arena.alloc_slice(kv_bytes)?;
+        let attn_slice = arena.alloc_slice(q_bytes)?;
 
         self.q_proj
             .forward(ops, batch_enc, arena, x, q_slice, rows)?;
@@ -778,7 +771,32 @@ impl MetalAttention {
         Ok(())
     }
 
-    fn apply_lora(&mut self, prefix: &str, adapters: &mut HashMap<String, LoraWeights>) -> usize {
+    fn validate_lora(
+        &self,
+        prefix: &str,
+        adapters: &HashMap<String, LoraWeights>,
+    ) -> Result<usize> {
+        let mut matched = 0;
+        for (name, proj) in [
+            ("q_proj", &self.q_proj),
+            ("k_proj", &self.k_proj),
+            ("v_proj", &self.v_proj),
+            ("o_proj", &self.o_proj),
+        ] {
+            let key = format!("{prefix}.{name}");
+            if let Some(a) = adapters.get(&key) {
+                proj.validate_lora(&key, a)?;
+                matched += 1;
+            }
+        }
+        Ok(matched)
+    }
+
+    fn apply_lora(
+        &mut self,
+        prefix: &str,
+        adapters: &mut HashMap<String, LoraWeights>,
+    ) -> Result<usize> {
         let mut applied = 0;
         for (name, proj) in [
             ("q_proj", &mut self.q_proj),
@@ -787,18 +805,18 @@ impl MetalAttention {
             ("o_proj", &mut self.o_proj),
         ] {
             if let Some(a) = adapters.remove(&format!("{prefix}.{name}")) {
-                proj.set_lora(Some(a));
+                proj.set_lora(Some(a))?;
                 applied += 1;
             }
         }
-        applied
+        Ok(applied)
     }
 
     fn clear_lora(&mut self) {
-        self.q_proj.set_lora(None);
-        self.k_proj.set_lora(None);
-        self.v_proj.set_lora(None);
-        self.o_proj.set_lora(None);
+        let _ = self.q_proj.set_lora(None);
+        let _ = self.k_proj.set_lora(None);
+        let _ = self.v_proj.set_lora(None);
+        let _ = self.o_proj.set_lora(None);
     }
 }
 
@@ -874,19 +892,8 @@ impl MetalMlp {
     ) -> Result<()> {
         let mark = arena.mark();
         let inter_bytes = rows * self.intermediate_size * 2;
-        let gate_off = arena.alloc(inter_bytes)?;
-        let up_off = arena.alloc(inter_bytes)?;
-
-        let gate = BufferSlice {
-            buffer: arena.buffer(),
-            offset: gate_off,
-            len: inter_bytes,
-        };
-        let up = BufferSlice {
-            buffer: arena.buffer(),
-            offset: up_off,
-            len: inter_bytes,
-        };
+        let gate = arena.alloc_slice(inter_bytes)?;
+        let up = arena.alloc_slice(inter_bytes)?;
 
         self.gate_proj.forward(ops, batch, arena, x, gate, rows)?;
         self.up_proj.forward(ops, batch, arena, x, up, rows)?;
@@ -896,7 +903,31 @@ impl MetalMlp {
         Ok(())
     }
 
-    fn apply_lora(&mut self, prefix: &str, adapters: &mut HashMap<String, LoraWeights>) -> usize {
+    fn validate_lora(
+        &self,
+        prefix: &str,
+        adapters: &HashMap<String, LoraWeights>,
+    ) -> Result<usize> {
+        let mut matched = 0;
+        for (name, proj) in [
+            ("gate_proj", &self.gate_proj),
+            ("up_proj", &self.up_proj),
+            ("down_proj", &self.down_proj),
+        ] {
+            let key = format!("{prefix}.{name}");
+            if let Some(a) = adapters.get(&key) {
+                proj.validate_lora(&key, a)?;
+                matched += 1;
+            }
+        }
+        Ok(matched)
+    }
+
+    fn apply_lora(
+        &mut self,
+        prefix: &str,
+        adapters: &mut HashMap<String, LoraWeights>,
+    ) -> Result<usize> {
         let mut applied = 0;
         for (name, proj) in [
             ("gate_proj", &mut self.gate_proj),
@@ -904,17 +935,17 @@ impl MetalMlp {
             ("down_proj", &mut self.down_proj),
         ] {
             if let Some(a) = adapters.remove(&format!("{prefix}.{name}")) {
-                proj.set_lora(Some(a));
+                proj.set_lora(Some(a))?;
                 applied += 1;
             }
         }
-        applied
+        Ok(applied)
     }
 
     fn clear_lora(&mut self) {
-        self.gate_proj.set_lora(None);
-        self.up_proj.set_lora(None);
-        self.down_proj.set_lora(None);
+        let _ = self.gate_proj.set_lora(None);
+        let _ = self.up_proj.set_lora(None);
+        let _ = self.down_proj.set_lora(None);
     }
 }
 
@@ -999,18 +1030,8 @@ impl MetalMiniCpmLayer {
     ) -> Result<()> {
         let mark = arena.mark();
         let bytes = seq_len * self.hidden_size * 2;
-        let norm_off = arena.alloc(bytes)?;
-        let sub_off = arena.alloc(bytes)?;
-        let norm_buf = BufferSlice {
-            buffer: arena.buffer(),
-            offset: norm_off,
-            len: bytes,
-        };
-        let sub_buf = BufferSlice {
-            buffer: arena.buffer(),
-            offset: sub_off,
-            len: bytes,
-        };
+        let norm_buf = arena.alloc_slice(bytes)?;
+        let sub_buf = arena.alloc_slice(bytes)?;
 
         self.input_layernorm
             .forward(ops, batch, x, norm_buf, seq_len)?;
@@ -1057,18 +1078,8 @@ impl MetalMiniCpmLayer {
         let mark = arena.mark();
         let rows = batch_size * seq_len;
         let bytes = rows * self.hidden_size * 2;
-        let norm_off = arena.alloc(bytes)?;
-        let sub_off = arena.alloc(bytes)?;
-        let norm_buf = BufferSlice {
-            buffer: arena.buffer(),
-            offset: norm_off,
-            len: bytes,
-        };
-        let sub_buf = BufferSlice {
-            buffer: arena.buffer(),
-            offset: sub_off,
-            len: bytes,
-        };
+        let norm_buf = arena.alloc_slice(bytes)?;
+        let sub_buf = arena.alloc_slice(bytes)?;
 
         self.input_layernorm
             .forward(ops, batch_enc, x, norm_buf, rows)?;
@@ -1101,10 +1112,26 @@ impl MetalMiniCpmLayer {
         Ok(())
     }
 
-    fn apply_lora(&mut self, prefix: &str, adapters: &mut HashMap<String, LoraWeights>) -> usize {
-        self.self_attn
-            .apply_lora(&format!("{prefix}.self_attn"), adapters)
-            + self.mlp.apply_lora(&format!("{prefix}.mlp"), adapters)
+    fn validate_lora(
+        &self,
+        prefix: &str,
+        adapters: &HashMap<String, LoraWeights>,
+    ) -> Result<usize> {
+        Ok(self
+            .self_attn
+            .validate_lora(&format!("{prefix}.self_attn"), adapters)?
+            + self.mlp.validate_lora(&format!("{prefix}.mlp"), adapters)?)
+    }
+
+    fn apply_lora(
+        &mut self,
+        prefix: &str,
+        adapters: &mut HashMap<String, LoraWeights>,
+    ) -> Result<usize> {
+        Ok(self
+            .self_attn
+            .apply_lora(&format!("{prefix}.self_attn"), adapters)?
+            + self.mlp.apply_lora(&format!("{prefix}.mlp"), adapters)?)
     }
 
     fn clear_lora(&mut self) {
@@ -1250,12 +1277,7 @@ impl MetalMiniCpmModel {
 
         let mark = arena.mark();
         let h_bytes = seq_len * self.hidden_size * 2;
-        let h_off = arena.alloc(h_bytes)?;
-        let h_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: h_off,
-            len: h_bytes,
-        };
+        let h_slice = arena.alloc_slice(h_bytes)?;
 
         for (idx, layer) in self.layers.iter().enumerate() {
             let layer_in = if idx == 0 { inputs_embeds } else { h_slice };
@@ -1300,6 +1322,7 @@ impl MetalMiniCpmModel {
         out: BufferSlice<'_>,
         batch_size: usize,
         seq_len: usize,
+        owned_rope_keepalive: &mut Vec<MetalBuffer>,
     ) -> Result<()> {
         let rope_tables = match &self.rope {
             Some(rope) => Some(rope.tables_for(ops.ctx(), 0, seq_len)?),
@@ -1310,12 +1333,7 @@ impl MetalMiniCpmModel {
         let mark = arena.mark();
         let rows = batch_size * seq_len;
         let h_bytes = rows * self.hidden_size * 2;
-        let h_off = arena.alloc(h_bytes)?;
-        let h_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: h_off,
-            len: h_bytes,
-        };
+        let h_slice = arena.alloc_slice(h_bytes)?;
 
         for (idx, layer) in self.layers.iter().enumerate() {
             let layer_in = if idx == 0 { inputs_embeds } else { h_slice };
@@ -1331,7 +1349,25 @@ impl MetalMiniCpmModel {
         };
         self.norm.forward(ops, batch_enc, norm_in, out, rows)?;
         arena.restore(mark);
+        if let Some(RopeTables::Owned { cos, sin, .. }) = rope_tables {
+            owned_rope_keepalive.push(cos);
+            owned_rope_keepalive.push(sin);
+        }
         Ok(())
+    }
+
+    /// Validates all matching LoRA adapters keyed under `<prefix>.layers.<idx>.<subpath>` without
+    /// mutating the model.
+    pub fn validate_lora(
+        &self,
+        prefix: &str,
+        adapters: &HashMap<String, LoraWeights>,
+    ) -> Result<usize> {
+        let mut matched = 0;
+        for (idx, layer) in self.layers.iter().enumerate() {
+            matched += layer.validate_lora(&format!("{prefix}.layers.{idx}"), adapters)?;
+        }
+        Ok(matched)
     }
 
     /// Attaches matching LoRA adapters keyed under `<prefix>.layers.<idx>.<subpath>`.
@@ -1339,12 +1375,12 @@ impl MetalMiniCpmModel {
         &mut self,
         prefix: &str,
         adapters: &mut HashMap<String, LoraWeights>,
-    ) -> usize {
+    ) -> Result<usize> {
         let mut applied = 0;
         for (idx, layer) in self.layers.iter_mut().enumerate() {
-            applied += layer.apply_lora(&format!("{prefix}.layers.{idx}"), adapters);
+            applied += layer.apply_lora(&format!("{prefix}.layers.{idx}"), adapters)?;
         }
-        applied
+        Ok(applied)
     }
 
     /// Removes all attached LoRA adapters.
@@ -1418,31 +1454,16 @@ impl MetalLocEnc {
         out: BufferSlice<'_>,
         num_patches: usize,
         patch_size: usize,
+        owned_rope_keepalive: &mut Vec<MetalBuffer>,
     ) -> Result<()> {
         let mark = arena.mark();
         let proj_bytes = num_patches * patch_size * self.hidden_size * 2;
         let seq_len = patch_size + 1;
         let seq_bytes = num_patches * seq_len * self.hidden_size * 2;
 
-        let proj_off = arena.alloc(proj_bytes)?;
-        let seq_off = arena.alloc(seq_bytes)?;
-        let enc_off = arena.alloc(seq_bytes)?;
-
-        let proj_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: proj_off,
-            len: proj_bytes,
-        };
-        let seq_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: seq_off,
-            len: seq_bytes,
-        };
-        let enc_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: enc_off,
-            len: seq_bytes,
-        };
+        let proj_slice = arena.alloc_slice(proj_bytes)?;
+        let seq_slice = arena.alloc_slice(seq_bytes)?;
+        let enc_slice = arena.alloc_slice(seq_bytes)?;
 
         self.in_proj
             .forward(ops, batch, arena, x, proj_slice, num_patches * patch_size)?;
@@ -1463,6 +1484,7 @@ impl MetalLocEnc {
             enc_slice,
             num_patches,
             seq_len,
+            owned_rope_keepalive,
         )?;
         ops.gather_seq_pos_bf16(
             batch,
@@ -1542,12 +1564,7 @@ impl MetalFsq {
     ) -> Result<()> {
         let mark = arena.mark();
         let h_bytes = rows * self.latent_dim * 2;
-        let h_off = arena.alloc(h_bytes)?;
-        let h_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: h_off,
-            len: h_bytes,
-        };
+        let h_slice = arena.alloc_slice(h_bytes)?;
         self.in_proj.forward(ops, batch, arena, x, h_slice, rows)?;
         ops.fsq_tanh_round_bf16(batch, h_slice, h_slice, self.scale, rows * self.latent_dim)?;
         self.out_proj
@@ -1614,12 +1631,7 @@ impl MetalTimestepEmbedding {
     ) -> Result<()> {
         let mark = arena.mark();
         let h_bytes = rows * self.embed_dim * 2;
-        let h_off = arena.alloc(h_bytes)?;
-        let h_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: h_off,
-            len: h_bytes,
-        };
+        let h_slice = arena.alloc_slice(h_bytes)?;
         self.linear_1.forward(ops, batch, arena, x, h_slice, rows)?;
         ops.silu_bf16(batch, h_slice, h_slice, rows * self.embed_dim)?;
         self.linear_2
@@ -1740,12 +1752,22 @@ impl MetalLocDiTV2 {
         out
     }
 
+    /// Validates matching LoRA adapters keyed under `<prefix>.decoder.layers.*`.
+    pub fn validate_lora(
+        &self,
+        prefix: &str,
+        adapters: &HashMap<String, LoraWeights>,
+    ) -> Result<usize> {
+        self.decoder
+            .validate_lora(&format!("{prefix}.decoder"), adapters)
+    }
+
     /// Attaches matching LoRA adapters keyed under `<prefix>.decoder.layers.*`.
     pub fn apply_lora(
         &mut self,
         prefix: &str,
         adapters: &mut HashMap<String, LoraWeights>,
-    ) -> usize {
+    ) -> Result<usize> {
         self.decoder
             .apply_lora(&format!("{prefix}.decoder"), adapters)
     }
@@ -1791,12 +1813,22 @@ impl MetalUnifiedCfm {
         self.cfm_params.inference_cfg_rate
     }
 
+    /// Validates matching LoRA adapters for the underlying `LocDiT` estimator.
+    pub fn validate_lora(
+        &self,
+        prefix: &str,
+        adapters: &HashMap<String, LoraWeights>,
+    ) -> Result<usize> {
+        self.estimator
+            .validate_lora(&format!("{prefix}.estimator"), adapters)
+    }
+
     /// Attaches matching LoRA adapters to the underlying `LocDiT` estimator.
     pub fn apply_lora(
         &mut self,
         prefix: &str,
         adapters: &mut HashMap<String, LoraWeights>,
-    ) -> usize {
+    ) -> Result<usize> {
         self.estimator
             .apply_lora(&format!("{prefix}.estimator"), adapters)
     }
@@ -1882,12 +1914,7 @@ impl MetalUnifiedCfm {
 
         // Project `cond_bf16` once outside the Euler loop!
         let cond_proj_bytes = prefix_len * hidden * 2;
-        let cond_proj_off = arena.alloc(cond_proj_bytes)?;
-        let cond_proj_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: cond_proj_off,
-            len: cond_proj_bytes,
-        };
+        let cond_proj_slice = arena.alloc_slice(cond_proj_bytes)?;
         self.estimator.cond_proj.forward(
             ops,
             batch,
@@ -1899,18 +1926,8 @@ impl MetalUnifiedCfm {
 
         // Project all `n_timesteps` time_mlp + delta_time_mlp rows in two batched calls!
         let all_t_bytes = opts.n_timesteps * hidden * 2;
-        let t_mlp_off = arena.alloc(all_t_bytes)?;
-        let dt_mlp_off = arena.alloc(all_t_bytes)?;
-        let t_mlp_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: t_mlp_off,
-            len: all_t_bytes,
-        };
-        let dt_mlp_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: dt_mlp_off,
-            len: all_t_bytes,
-        };
+        let t_mlp_slice = arena.alloc_slice(all_t_bytes)?;
+        let dt_mlp_slice = arena.alloc_slice(all_t_bytes)?;
         self.estimator.time_mlp.forward(
             ops,
             batch,
@@ -1944,49 +1961,13 @@ impl MetalUnifiedCfm {
         let vel_bf16_bytes = cfg_batch * elems * 2;
         let vel_f32_bytes = elems * 4;
 
-        let x_bf16_off = arena.alloc(x_bf16_bytes)?;
-        let x_proj_off = arena.alloc(x_proj_bytes)?;
-        let seq_in_off = arena.alloc(seq_bytes)?;
-        let seq_out_off = arena.alloc(seq_bytes)?;
-        let tail_off = arena.alloc(tail_bytes)?;
-        let vel_bf16_off = arena.alloc(vel_bf16_bytes)?;
-        let vel_f32_off = arena.alloc(vel_f32_bytes)?;
-
-        let x_bf16_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: x_bf16_off,
-            len: x_bf16_bytes,
-        };
-        let x_proj_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: x_proj_off,
-            len: x_proj_bytes,
-        };
-        let seq_in_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: seq_in_off,
-            len: seq_bytes,
-        };
-        let seq_out_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: seq_out_off,
-            len: seq_bytes,
-        };
-        let tail_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: tail_off,
-            len: tail_bytes,
-        };
-        let vel_bf16_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: vel_bf16_off,
-            len: vel_bf16_bytes,
-        };
-        let vel_f32_slice = BufferSlice {
-            buffer: arena.buffer(),
-            offset: vel_f32_off,
-            len: vel_f32_bytes,
-        };
+        let x_bf16_slice = arena.alloc_slice(x_bf16_bytes)?;
+        let x_proj_slice = arena.alloc_slice(x_proj_bytes)?;
+        let seq_in_slice = arena.alloc_slice(seq_bytes)?;
+        let seq_out_slice = arena.alloc_slice(seq_bytes)?;
+        let tail_slice = arena.alloc_slice(tail_bytes)?;
+        let vel_bf16_slice = arena.alloc_slice(vel_bf16_bytes)?;
+        let vel_f32_slice = arena.alloc_slice(vel_f32_bytes)?;
 
         for (step_idx, &dt) in step_dts.iter().enumerate() {
             let step_num = step_idx + 1;
@@ -2022,6 +2003,7 @@ impl MetalUnifiedCfm {
                 seq_out_slice,
                 cfg_batch,
                 seq_total,
+                keepalive,
             )?;
 
             let start_pos = num_mu + 1 + prefix_len;
@@ -2312,6 +2294,7 @@ mod tests {
                 enc_out_buf.as_slice(),
                 n_p,
                 p_sz,
+                &mut keepalive,
             )
             .expect("met enc");
         batch.commit_and_wait().expect("commit");

@@ -275,7 +275,7 @@
         <pre id="codeCurl">curl -X POST http://127.0.0.1:8080/v1/tts \
   -H 'Content-Type: application/json' \
   -d '{
-    "text": "你好！这是通过 HTTP API 调用的 Apple Silicon MLX 1.2 倍速原音调语音。",
+    "text": "你好！这是通过 HTTP API 调用的 Apple Silicon 原生 Metal 1.2 倍速原音调语音。",
     "preset": "podcast-male",
     "speed": 1.2,
     "preservePitch": true,
@@ -320,12 +320,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros"] }</pre>
 
 #[tokio::main]
 async fn main() -> Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
-    // Pins MLX Metal GPU execution to a dedicated OS thread
+    // Pins native Apple Metal GPU execution to a dedicated OS thread
     let handle = InferenceEngine::spawn("8bit", DEFAULT_QUEUE_CAPACITY).await?;
     let engine = handle.engine();
 
     let req = SynthesisRequest::builder()
-        .text("你好！这是第三方 Rust 程序直接调用的 VoxCPM2 MLX 引擎。")
+        .text("你好！这是第三方 Rust 程序直接调用的 VoxCPM2 原生 Metal 引擎。")
         .speed(1.2)
         .preserve_pitch(true) // Apple native AUNewTimePitch (iMovie-grade)
         .seed(42)
@@ -389,7 +389,7 @@ async fn main() -> Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
       <p data-i18n="cliSub"></p>
       <div class="code-wrap">
         <button type="button" class="copy-btn" data-copy="codeCliRef"></button>
-        <pre id="codeCliRef"># 1. Start a persistent background daemon (unloads MLX weights after 30m idle; auto-reloads on next request)
+        <pre id="codeCliRef"># 1. Start a persistent background daemon (unloads Metal weights after 30m idle; auto-reloads on next request)
 voxcpm daemon start --model 8bit --idle-timeout 30m
 voxcpm daemon status
 voxcpm daemon logs -f
@@ -398,7 +398,7 @@ voxcpm daemon stop
 # Or run the Studio WebUI (/), docs (/docs), and HTTP API in the foreground
 voxcpm serve --bind 127.0.0.1:8080
 
-# 2. Speak with real-time playback at 1.2x (auto-uses running daemon or falls back to local MLX)
+# 2. Speak with real-time playback at 1.2x (auto-uses running daemon or falls back to local Metal)
 voxcpm speak "你好世界，这是一点二倍速原音调测试。" --preset podcast-male -s 1.2 --play -o out.wav
 
 # Force a remote/specific server or force standalone local execution
@@ -515,7 +515,7 @@ voxcpm info</pre>
       curlTitle: 'curl 示例：合成 WAV',
       streamCurlTitle: 'curl 示例：流式 PCM 输出',
       crateTitle: '在第三方 Rust 项目中使用 voxcpm-rs-core',
-      crateSub: '所有核心能力（模型下载、MLX 推理、流式 AudioVAE、语音库管理、Apple AUNewTimePitch 保调）均封装在 voxcpm-rs-core 中，且核心 crate 100% #![forbid(unsafe_code)]。',
+      crateSub: '所有核心能力（模型下载、原生 Metal 推理、流式 AudioVAE、语音库管理、Apple AUNewTimePitch 保调）均封装在 voxcpm-rs-core 中，且核心 crate 100% #![forbid(unsafe_code)]。',
       crateEx1: '2. 批量合成 + 预设 + 1.2x 保调',
       crateEx2: '3. 低延迟流式合成 + 复用克隆声音库',
       cliTitle: 'CLI 命令行速查（voxcpm）',
@@ -524,7 +524,7 @@ voxcpm info</pre>
       archSub: '围绕 Apple Silicon 统一内存与 Metal GPU 特性从零设计的纯 Rust 架构：',
       a1Title: '双语分段 + CJK 分词',
       a1Desc: '按中英标点智能切分长文本并复用 OpenBMB CJK 字符拆分规则，避免长句掉质量。',
-      a2Title: 'MiniCPM-4 MLX 主干',
+      a2Title: 'MiniCPM-4 Metal 4 NAX 主干',
       a2Desc: '自动识别 8bit/4bit/bf16/混合精度 safetensors，预计算 LongRoPE，单 patch 单次 eval()。',
       a3Title: 'FP32 CFM ODE + CFG-Zero*',
       a3Desc: 'BF16 扩散估计器 + FP32 欧拉积分消除量化累积噪声，支持单分支快速路径。',
@@ -533,7 +533,7 @@ voxcpm info</pre>
       a5Title: 'Apple AUNewTimePitch',
       a5Desc: '直接调用 macOS AudioToolbox 原生相位锁定 + 瞬态保护引擎，与 iMovie 保持原音调同源。',
       archCratesTitle: 'Workspace 模块划分',
-      cCore: '纯安全 Rust 核心库（模型、Tokenizer、VoiceStore、预设、Pinned MLX Actor）',
+      cCore: '纯安全 Rust 核心库（模型、Tokenizer、VoiceStore、预设、Pinned Metal Actor）',
       cAu: '极薄独立 FFI 封装，隔离 macOS AudioToolbox AUNewTimePitch / AUVarispeed',
       cCli: '统一二进制：本地 CLI（speak / daemon / voice / presets / download / info）+ 内嵌 Studio WebUI 与 HTTP API（voxcpm serve）',
       copy: '复制', copied: '已复制！',
@@ -547,7 +547,7 @@ voxcpm info</pre>
       tabCli: 'CLI Reference',
       tabArch: 'Architecture',
       apiEndpointsTitle: 'HTTP Endpoints',
-      apiEndpointsSub: 'All endpoints run locally (default http://127.0.0.1:8080) sharing the same MLX engine and ~/.voxcpm/voices library with the CLI and voxcpm-rs-core.',
+      apiEndpointsSub: 'All endpoints run locally (default http://127.0.0.1:8080) sharing the same native Metal engine and ~/.voxcpm/voices library with the CLI and voxcpm-rs-core.',
       epHealth: 'Returns active model ID, sample rate (48000 Hz), version, and voices directory',
       epPresets: 'Lists all built-in bilingual Voice Design presets',
       epVoicesList: 'Lists all saved cloned voice profiles in ~/.voxcpm/voices',
@@ -580,7 +580,7 @@ voxcpm info</pre>
       curlTitle: 'curl Example: Full WAV',
       streamCurlTitle: 'curl Example: Streaming PCM',
       crateTitle: 'Using voxcpm-rs-core in External Rust Applications',
-      crateSub: 'All core capabilities (HF Hub downloads, MLX inference, streaming AudioVAE, VoiceStore, presets, and Apple AUNewTimePitch) live inside voxcpm-rs-core (#![forbid(unsafe_code)]).',
+      crateSub: 'All core capabilities (HF Hub downloads, native Metal inference, streaming AudioVAE, VoiceStore, presets, and Apple AUNewTimePitch) live inside voxcpm-rs-core (#![forbid(unsafe_code)]).',
       crateEx1: '2. Batch Synthesis + Preset + 1.2x Preserve Pitch',
       crateEx2: '3. Low-Latency Streaming + Saved Cloned Voices',
       cliTitle: 'CLI Quick Reference (voxcpm)',
@@ -589,7 +589,7 @@ voxcpm info</pre>
       archSub: 'Built from scratch in Rust for Apple Silicon unified memory and Metal GPU execution:',
       a1Title: 'Bilingual Chunker + Tokenizer',
       a1Desc: 'Splits long text on Chinese/English punctuation and applies OpenBMB CJK char splitting.',
-      a2Title: 'MiniCPM-4 MLX Backbone',
+      a2Title: 'MiniCPM-4 Metal 4 NAX Backbone',
       a2Desc: 'Dynamic per-layer 8bit/4bit/bf16 dispatch, cached LongRoPE, single eval() per patch.',
       a3Title: 'FP32 CFM ODE + CFG-Zero*',
       a3Desc: 'BF16 estimator with FP32 Euler ODE state eliminates quantization drift and artifacts.',
@@ -598,7 +598,7 @@ voxcpm info</pre>
       a5Title: 'Apple AUNewTimePitch',
       a5Desc: 'Native macOS AudioToolbox peak-locked phase vocoder + transient preservation (same as iMovie).',
       archCratesTitle: 'Workspace Crates',
-      cCore: '100% safe Rust core engine (MLX model, tokenizer, VoiceStore, presets, pinned actor)',
+      cCore: '100% safe Rust core engine (Metal model, tokenizer, VoiceStore, presets, pinned actor)',
       cAu: 'Thin isolated FFI wrapper around macOS AudioToolbox AUNewTimePitch & AUVarispeed',
       cCli: 'Unified binary: local CLI (speak / daemon / voice / presets / download / info) + embedded Studio WebUI & HTTP API (voxcpm serve)',
       copy: 'Copy', copied: 'Copied!',

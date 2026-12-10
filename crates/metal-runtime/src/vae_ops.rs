@@ -195,6 +195,29 @@ impl AudioVaeOps {
         let t_out = (t_in - eff_k) / stride + 1;
         check_f32_2d("conv1d.x", x, t_in, c_in)?;
         check_f32_2d("conv1d.y", y, t_out, c_out)?;
+        let c_in_per_group = c_in / groups;
+        let w_need = c_out
+            .checked_mul(kernel_size)
+            .and_then(|v| v.checked_mul(c_in_per_group))
+            .and_then(|v| v.checked_mul(4))
+            .ok_or_else(|| MetalError::Shape("conv1d.w size overflow".to_owned()))?;
+        if w.byte_len() < w_need {
+            return Err(MetalError::Shape(format!(
+                "conv1d.w: buffer too small ({} < {w_need} bytes)",
+                w.byte_len()
+            )));
+        }
+        if let Some(b) = bias {
+            let b_need = c_out
+                .checked_mul(4)
+                .ok_or_else(|| MetalError::Shape("conv1d.bias size overflow".to_owned()))?;
+            if b.byte_len() < b_need {
+                return Err(MetalError::Shape(format!(
+                    "conv1d.bias: buffer too small ({} < {b_need} bytes)",
+                    b.byte_len()
+                )));
+            }
+        }
 
         let (bias_buf, has_bias) = match bias {
             Some(b) => (b, 1u32),
@@ -294,6 +317,28 @@ impl AudioVaeOps {
         }
         check_f32_2d("conv_t.x", x, t_in, c_in)?;
         check_f32_2d("conv_t.y", y, t_out_len, c_out)?;
+        let w_need = c_out
+            .checked_mul(kernel_size)
+            .and_then(|v| v.checked_mul(c_in))
+            .and_then(|v| v.checked_mul(4))
+            .ok_or_else(|| MetalError::Shape("conv_t.w size overflow".to_owned()))?;
+        if w.byte_len() < w_need {
+            return Err(MetalError::Shape(format!(
+                "conv_t.w: buffer too small ({} < {w_need} bytes)",
+                w.byte_len()
+            )));
+        }
+        if let Some(b) = bias {
+            let b_need = c_out
+                .checked_mul(4)
+                .ok_or_else(|| MetalError::Shape("conv_t.bias size overflow".to_owned()))?;
+            if b.byte_len() < b_need {
+                return Err(MetalError::Shape(format!(
+                    "conv_t.bias: buffer too small ({} < {b_need} bytes)",
+                    b.byte_len()
+                )));
+            }
+        }
         if t_out_len == 0 || c_out == 0 {
             return Ok(());
         }
@@ -378,6 +423,20 @@ impl AudioVaeOps {
     ) -> Result<(), MetalError> {
         check_f32_2d("sr_cond.x", x, t_len, channels)?;
         check_f32_2d("sr_cond.y", y, t_len, channels)?;
+        let emb_need = sr_idx
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(channels))
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| MetalError::Shape("sr_cond.embed size overflow".to_owned()))?;
+        if scale_embed.byte_len() < emb_need || bias_embed.byte_len() < emb_need {
+            return Err(MetalError::Shape(format!(
+                "sr_cond embedding too small for sr_idx={sr_idx} channels={channels} (need \
+                 {emb_need} bytes)"
+            )));
+        }
+        if t_len == 0 || channels == 0 {
+            return Ok(());
+        }
         let t_u = to_u32("sr_cond.t", t_len)?;
         let c_u = to_u32("sr_cond.c", channels)?;
         let i_u = to_u32("sr_cond.sr_idx", sr_idx)?;
@@ -410,6 +469,20 @@ impl AudioVaeOps {
     ) -> Result<(), MetalError> {
         check_f32_2d("sr_add.x", x, t_len, channels)?;
         check_f32_2d("sr_add.y", y, t_len, channels)?;
+        let emb_need = sr_idx
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(channels))
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| MetalError::Shape("sr_add.embed size overflow".to_owned()))?;
+        if cond_embed.byte_len() < emb_need {
+            return Err(MetalError::Shape(format!(
+                "sr_add embedding too small for sr_idx={sr_idx} channels={channels} (need \
+                 {emb_need} bytes)"
+            )));
+        }
+        if t_len == 0 || channels == 0 {
+            return Ok(());
+        }
         let t_u = to_u32("sr_add.t", t_len)?;
         let c_u = to_u32("sr_add.c", channels)?;
         let i_u = to_u32("sr_add.sr_idx", sr_idx)?;
@@ -445,6 +518,20 @@ impl AudioVaeOps {
             .ok_or_else(|| MetalError::Shape("sr_concat overflow".to_owned()))?;
         check_f32_2d("sr_concat.x", x, t_len, c_in)?;
         check_f32_2d("sr_concat.y", y, t_len, total)?;
+        let emb_need = sr_idx
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(cond_dim))
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| MetalError::Shape("sr_concat.embed size overflow".to_owned()))?;
+        if cond_embed.byte_len() < emb_need {
+            return Err(MetalError::Shape(format!(
+                "sr_concat embedding too small for sr_idx={sr_idx} cond_dim={cond_dim} (need \
+                 {emb_need} bytes)"
+            )));
+        }
+        if t_len == 0 || total == 0 {
+            return Ok(());
+        }
         let t_u = to_u32("sr_concat.t", t_len)?;
         let ci_u = to_u32("sr_concat.c_in", c_in)?;
         let cd_u = to_u32("sr_concat.cond_dim", cond_dim)?;
@@ -560,14 +647,20 @@ fn check_f32_2d(
     rows: usize,
     cols: usize,
 ) -> Result<(), MetalError> {
+    if !slice.offset().is_multiple_of(4) {
+        return Err(MetalError::Shape(format!(
+            "{label}: f32 slice offset {} is not 4-byte aligned",
+            slice.offset()
+        )));
+    }
     let need = rows
         .checked_mul(cols)
         .and_then(|n| n.checked_mul(4))
         .ok_or_else(|| MetalError::Shape(format!("{label} byte size overflow ({rows}x{cols})")))?;
-    if slice.len < need {
+    if slice.len() < need {
         return Err(MetalError::Shape(format!(
             "{label}: buffer too small ({} < {need} bytes for {rows}x{cols} f32)",
-            slice.len
+            slice.len()
         )));
     }
     Ok(())

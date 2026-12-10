@@ -615,26 +615,23 @@ impl VoxCpm2Model {
         let mut adapters = build_lora_adapters(&reader, &self.ctx, alpha_override)?;
         let total_pairs = adapters.len();
 
-        self.unload_lora();
-
-        let mut applied = 0usize;
-        applied += self.base_lm.apply_lora("base_lm", &mut adapters);
-        applied += self.residual_lm.apply_lora("residual_lm", &mut adapters);
-        applied += self.feat_decoder.apply_lora("feat_decoder", &mut adapters);
-
+        // Validate every matching adapter's dimensions BEFORE detaching any active LoRA.
+        let mut matched = 0usize;
+        matched += self.base_lm.validate_lora("base_lm", &adapters)?;
+        matched += self.residual_lm.validate_lora("residual_lm", &adapters)?;
+        matched += self.feat_decoder.validate_lora("feat_decoder", &adapters)?;
         for (name, proj) in [
-            ("enc_to_lm_proj", &mut self.enc_to_lm_proj),
-            ("lm_to_dit_proj", &mut self.lm_to_dit_proj),
-            ("res_to_dit_proj", &mut self.res_to_dit_proj),
-            ("fusion_concat_proj", &mut self.fusion_concat_proj),
+            ("enc_to_lm_proj", &self.enc_to_lm_proj),
+            ("lm_to_dit_proj", &self.lm_to_dit_proj),
+            ("res_to_dit_proj", &self.res_to_dit_proj),
+            ("fusion_concat_proj", &self.fusion_concat_proj),
         ] {
-            if let Some(adapter) = adapters.remove(name) {
-                proj.set_lora(Some(adapter));
-                applied += 1;
+            if let Some(adapter) = adapters.get(name) {
+                proj.validate_lora(name, adapter)?;
+                matched += 1;
             }
         }
-
-        if applied == 0 {
+        if matched == 0 {
             return Err(VoxCpmError::Weight {
                 key: weights_path.display().to_string(),
                 message: format!(
@@ -643,6 +640,28 @@ impl VoxCpm2Model {
                 ),
             });
         }
+
+        self.unload_lora();
+
+        let mut applied = 0usize;
+        applied += self.base_lm.apply_lora("base_lm", &mut adapters)?;
+        applied += self.residual_lm.apply_lora("residual_lm", &mut adapters)?;
+        applied += self
+            .feat_decoder
+            .apply_lora("feat_decoder", &mut adapters)?;
+
+        for (name, proj) in [
+            ("enc_to_lm_proj", &mut self.enc_to_lm_proj),
+            ("lm_to_dit_proj", &mut self.lm_to_dit_proj),
+            ("res_to_dit_proj", &mut self.res_to_dit_proj),
+            ("fusion_concat_proj", &mut self.fusion_concat_proj),
+        ] {
+            if let Some(adapter) = adapters.remove(name) {
+                proj.set_lora(Some(adapter))?;
+                applied += 1;
+            }
+        }
+
         if !adapters.is_empty() {
             warn!(
                 skipped = adapters.len(),
@@ -664,10 +683,10 @@ impl VoxCpm2Model {
         self.base_lm.clear_lora();
         self.residual_lm.clear_lora();
         self.feat_decoder.clear_lora();
-        self.enc_to_lm_proj.set_lora(None);
-        self.lm_to_dit_proj.set_lora(None);
-        self.res_to_dit_proj.set_lora(None);
-        self.fusion_concat_proj.set_lora(None);
+        let _ = self.enc_to_lm_proj.set_lora(None);
+        let _ = self.lm_to_dit_proj.set_lora(None);
+        let _ = self.res_to_dit_proj.set_lora(None);
+        let _ = self.fusion_concat_proj.set_lora(None);
     }
 
     /// Synthesize a complete utterance into a contiguous 48 kHz mono `f32` PCM vector.
@@ -1127,7 +1146,7 @@ impl VoxCpm2Model {
         let mut next_lm_hidden_buf = self.ctx.alloc_buffer(lm_hidden * 2)?;
         let mut res_hidden_buf = self.ctx.alloc_buffer(lm_hidden * 2)?;
         let mut next_res_hidden_buf = self.ctx.alloc_buffer(lm_hidden * 2)?;
-        let x_f32_buf = self.ctx.alloc_buffer(patch_elems * 4)?;
+        let mut x_f32_buf = self.ctx.alloc_buffer(patch_elems * 4)?;
         let stop_logits_buf = self.ctx.alloc_buffer(2 * 2)?;
 
         let init_kv_cap = (seq_len + max_tokens.min(512)).max(256);
@@ -1141,7 +1160,7 @@ impl VoxCpm2Model {
             let text_mask_buf = self.ctx.buffer_from_slice(&text_mask)?;
             let audio_mask_buf = self.ctx.buffer_from_slice(&audio_mask)?;
 
-            let needed_arena = (seq_len * 96 * 1024).max(DEFAULT_ARENA_BYTES);
+            let needed_arena = compute_prefill_arena_bytes(&self.config, seq_len);
             let temp_arena;
             let arena: &ScratchArena = if needed_arena <= self.arena.capacity() {
                 self.arena.reset();
@@ -1155,24 +1174,17 @@ impl VoxCpm2Model {
             let seq_enc_bytes = seq_len * enc_hidden * 2;
             let seq_2lm_bytes = seq_len * lm_hidden * 2 * 2;
 
-            let text_embed = arena.alloc_slice(seq_lm_bytes)?;
-            let loc_enc_out = arena.alloc_slice(seq_enc_bytes)?;
-            let feat_embed = arena.alloc_slice(seq_lm_bytes)?;
-            let combined_embed = arena.alloc_slice(seq_lm_bytes)?;
-            let enc_outputs = arena.alloc_slice(seq_lm_bytes)?;
-            let fsq_out = arena.alloc_slice(seq_lm_bytes)?;
-            let enc_masked = arena.alloc_slice(seq_lm_bytes)?;
-            let masked_feat = arena.alloc_slice(seq_lm_bytes)?;
-            let res_concat = arena.alloc_slice(seq_2lm_bytes)?;
-            let res_in = arena.alloc_slice(seq_lm_bytes)?;
-            let res_outputs = arena.alloc_slice(seq_lm_bytes)?;
-
             lm_cache.ensure_capacity(&self.ctx, seq_len)?;
             res_cache.ensure_capacity(&self.ctx, seq_len)?;
 
             let mut keepalive = Vec::new();
             let batch = self.ctx.begin_batch()?;
 
+            // Phase A: text embedding + LocEnc -> feat_embed.
+            // Keep `loc_enc_out` scoped so `feat_encoder`'s peak scratch does not overlap with
+            // the downstream LM/FSQ/RALM slices.
+            let text_embed = arena.alloc_slice(seq_lm_bytes)?;
+            let feat_embed = arena.alloc_slice(seq_lm_bytes)?;
             self.base_lm.embed_tokens(
                 &self.ops,
                 &batch,
@@ -1181,23 +1193,39 @@ impl VoxCpm2Model {
                 seq_len,
                 scale_emb,
             )?;
-            self.feat_encoder.forward(
-                &self.ops,
-                &batch,
-                arena,
-                audio_feat_buf.as_slice(),
-                loc_enc_out,
-                seq_len,
-                patch_size,
-            )?;
-            self.enc_to_lm_proj.forward(
-                &self.ops,
-                &batch,
-                arena,
-                loc_enc_out,
-                feat_embed,
-                seq_len,
-            )?;
+            {
+                let enc_mark = arena.mark();
+                let loc_enc_out = arena.alloc_slice(seq_enc_bytes)?;
+                self.feat_encoder.forward(
+                    &self.ops,
+                    &batch,
+                    arena,
+                    audio_feat_buf.as_slice(),
+                    loc_enc_out,
+                    seq_len,
+                    patch_size,
+                    &mut keepalive,
+                )?;
+                self.enc_to_lm_proj.forward(
+                    &self.ops,
+                    &batch,
+                    arena,
+                    loc_enc_out,
+                    feat_embed,
+                    seq_len,
+                )?;
+                arena.restore(enc_mark);
+            }
+
+            // Phase B: blend -> base_lm -> FSQ -> fusion -> residual_lm.
+            let combined_embed = arena.alloc_slice(seq_lm_bytes)?;
+            let enc_outputs = arena.alloc_slice(seq_lm_bytes)?;
+            let fsq_out = arena.alloc_slice(seq_lm_bytes)?;
+            let enc_masked = arena.alloc_slice(seq_lm_bytes)?;
+            let masked_feat = arena.alloc_slice(seq_lm_bytes)?;
+            let res_concat = arena.alloc_slice(seq_2lm_bytes)?;
+            let res_in = arena.alloc_slice(seq_lm_bytes)?;
+            let res_outputs = arena.alloc_slice(seq_lm_bytes)?;
             self.ops.masked_blend_bf16(
                 &batch,
                 text_embed,
@@ -1420,6 +1448,7 @@ impl VoxCpm2Model {
                 loc_enc_out,
                 1,
                 patch_size,
+                &mut keepalive,
             )?;
             self.enc_to_lm_proj.forward(
                 &self.ops,
@@ -1909,10 +1938,86 @@ fn sample_gaussian_f32(count: usize, state: &mut u64) -> Vec<f32> {
     out
 }
 
+/// Computes the exact peak [`ScratchArena`] byte capacity required for a single-`CommandBatch`
+/// prefill of length `seq_len`, derived from model layer dimensions plus LoRA and alignment slack.
+fn compute_prefill_arena_bytes(config: &VoxCpmConfig, seq_len: usize) -> usize {
+    let lm = &config.lm_config;
+    let enc = config.loc_enc_lm_config();
+    let p = config.patch_size;
+    let p1 = p.saturating_add(1);
+    let lora_rank_headroom = 256usize;
+
+    // Phase A: text_embed + feat_embed + scoped loc_enc_out + feat_encoder.forward
+    let enc_q = enc.num_attention_heads.saturating_mul(enc.head_dim());
+    let enc_kv = enc.num_key_value_heads.saturating_mul(enc.head_dim());
+    let enc_attn_peak = 2usize
+        .saturating_mul(enc_q)
+        .saturating_add(2usize.saturating_mul(enc_kv))
+        .saturating_add(enc_q.max(enc.hidden_size))
+        .saturating_add(lora_rank_headroom);
+    let enc_mlp_peak = 2usize
+        .saturating_mul(enc.intermediate_size)
+        .saturating_add(enc.intermediate_size.max(enc.hidden_size))
+        .saturating_add(lora_rank_headroom);
+    let enc_layer_peak = enc_attn_peak.max(enc_mlp_peak);
+    // Live bf16 elements per token during Phase A:
+    // top-level: 2 * lm_h + enc_h
+    // feat_encoder: p * enc_h + 2 * p1 * enc_h (proj + seq + enc)
+    // bidirectional model + layer: 3 * p1 * enc_h + p1 * enc_layer_peak
+    let phase_a_bf16_per_tok = 2usize
+        .saturating_mul(lm.hidden_size)
+        .saturating_add(enc.hidden_size)
+        .saturating_add(p.saturating_mul(enc.hidden_size))
+        .saturating_add(p1.saturating_mul(5usize.saturating_mul(enc.hidden_size)))
+        .saturating_add(p1.saturating_mul(enc_layer_peak));
+
+    // Phase B: top-level LM/FSQ/RALM slices (11 * lm_h) + base_lm / residual_lm layer peak
+    let lm_q = lm.num_attention_heads.saturating_mul(lm.head_dim());
+    let lm_kv = lm.num_key_value_heads.saturating_mul(lm.head_dim());
+    let lm_attn_peak = 2usize
+        .saturating_mul(lm_q)
+        .saturating_add(2usize.saturating_mul(lm_kv))
+        .saturating_add(lm_q.max(lm.hidden_size))
+        .saturating_add(lora_rank_headroom);
+    let lm_mlp_peak = 2usize
+        .saturating_mul(lm.intermediate_size)
+        .saturating_add(lm.intermediate_size.max(lm.hidden_size))
+        .saturating_add(lora_rank_headroom);
+    let lm_layer_peak = lm_attn_peak.max(lm_mlp_peak);
+    let phase_b_bf16_per_tok = 14usize
+        .saturating_mul(lm.hidden_size)
+        .saturating_add(lm_layer_peak);
+
+    let peak_bytes_per_tok = phase_a_bf16_per_tok
+        .max(phase_b_bf16_per_tok)
+        .saturating_mul(2);
+    // Add 4 MiB fixed slack for 256-byte alignment padding across nested slices.
+    seq_len
+        .saturating_mul(peak_bytes_per_tok)
+        .saturating_add(4 * 1024 * 1024)
+        .max(DEFAULT_ARENA_BYTES)
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_should_size_prefill_arena_above_true_loc_enc_and_lm_peak() {
+        let resolved = match crate::hub::resolve_model_files("mlx-community/VoxCPM2-8bit") {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        let cfg = VoxCpmConfig::from_file(&resolved.config_path).expect("config");
+        // For seq_len = 512, Phase A alone needs ~80+ MiB, which would overflow a fixed 48 MiB
+        // arena or a 96 KiB/tok heuristic (~48 MiB).
+        let bytes = compute_prefill_arena_bytes(&cfg, 512);
+        assert!(
+            bytes > 80 * 1024 * 1024,
+            "prefill arena for seq_len=512 too small: {bytes} bytes"
+        );
+    }
 
     #[test]
     fn test_should_switch_to_controllable_ref_mode_when_instruct_applied_to_cloned_voice() {

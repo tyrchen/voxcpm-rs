@@ -293,6 +293,11 @@ impl MetalOps {
         y: BufferSlice<'_>,
         m: usize,
     ) -> Result<(), MetalError> {
+        check_bf16_bounds("lora.x", x, m, lora.in_features)?;
+        check_bf16_bounds("lora.y", y, m, lora.out_features)?;
+        if m == 0 || lora.rank == 0 {
+            return Ok(());
+        }
         let mark = arena.mark();
         let h_bytes = checked_bf16_bytes("lora.h", m, lora.rank)?;
         let d_bytes = checked_bf16_bytes("lora.delta", m, lora.out_features)?;
@@ -344,6 +349,27 @@ impl MetalOps {
         k: usize,
         n: usize,
     ) -> Result<(), MetalError> {
+        check_bf16_bounds("bf16_linear.x", x, m, k)?;
+        check_bf16_bounds("bf16_linear.y", y, m, n)?;
+        let w_need = checked_bf16_bytes("bf16_linear.w", n, k)?;
+        if weight.byte_len() < w_need {
+            return Err(MetalError::Shape(format!(
+                "bf16_linear.w: buffer too small ({} < {w_need} bytes for {n}x{k} bf16)",
+                weight.byte_len()
+            )));
+        }
+        if let Some(b) = bias {
+            let b_need = checked_bf16_bytes("bf16_linear.bias", 1, n)?;
+            if b.byte_len() < b_need {
+                return Err(MetalError::Shape(format!(
+                    "bf16_linear.bias: buffer too small ({} < {b_need} bytes)",
+                    b.byte_len()
+                )));
+            }
+        }
+        if m == 0 || n == 0 {
+            return Ok(());
+        }
         let m_u = to_u32("bf16_linear.m", m)?;
         let k_u = to_u32("bf16_linear.k", k)?;
         let n_u = to_u32("bf16_linear.n", n)?;
@@ -393,10 +419,16 @@ impl MetalOps {
         let ids_need = seq_len
             .checked_mul(4)
             .ok_or_else(|| MetalError::Shape("embed ids size overflow".to_owned()))?;
-        if ids.len < ids_need {
+        if !ids.offset().is_multiple_of(4) {
+            return Err(MetalError::Shape(format!(
+                "embed ids offset {} is not 4-byte aligned",
+                ids.offset()
+            )));
+        }
+        if ids.len() < ids_need {
             return Err(MetalError::Shape(format!(
                 "embed ids buffer too small: {} < {ids_need}",
-                ids.len
+                ids.len()
             )));
         }
         check_bf16_bounds("embed.out", out, seq_len, embed_dim)?;
@@ -474,8 +506,18 @@ impl MetalOps {
         d_dim: usize,
         eps: f32,
     ) -> Result<(), MetalError> {
+        if d_dim == 0 {
+            return Err(MetalError::Shape("rmsnorm.d must be non-zero".to_owned()));
+        }
         check_bf16_bounds("rmsnorm.x", x, rows, d_dim)?;
         check_bf16_bounds("rmsnorm.y", y, rows, d_dim)?;
+        let w_need = checked_bf16_bytes("rmsnorm.w", 1, d_dim)?;
+        if weight.byte_len() < w_need {
+            return Err(MetalError::Shape(format!(
+                "rmsnorm.w: buffer too small ({} < {w_need} bytes)",
+                weight.byte_len()
+            )));
+        }
         if rows == 0 {
             return Ok(());
         }
@@ -1060,6 +1102,18 @@ impl MetalOps {
         if bl == 0 || num_heads == 0 {
             return Ok(());
         }
+        let need_table_bytes = pos_offset
+            .checked_add(seq_len)
+            .and_then(|rows| rows.checked_mul(head_dim))
+            .and_then(|elems| elems.checked_mul(4))
+            .ok_or_else(|| MetalError::Shape("apply_rope table byte size overflow".to_owned()))?;
+        if cos_table.byte_len() < need_table_bytes || sin_table.byte_len() < need_table_bytes {
+            return Err(MetalError::Shape(format!(
+                "apply_rope cos/sin table too small (cos={}, sin={}, need={need_table_bytes})",
+                cos_table.byte_len(),
+                sin_table.byte_len()
+            )));
+        }
         let l_u = to_u32("rope.seq_len", seq_len)?;
         let h_u = to_u32("rope.num_heads", num_heads)?;
         let d_u = to_u32("rope.head_dim", head_dim)?;
@@ -1273,24 +1327,36 @@ fn check_bf16_bounds(
     rows: usize,
     cols: usize,
 ) -> Result<(), MetalError> {
+    if !slice.offset().is_multiple_of(2) {
+        return Err(MetalError::Shape(format!(
+            "{label}: bf16 slice offset {} is not 2-byte aligned",
+            slice.offset()
+        )));
+    }
     let need = checked_bf16_bytes(label, rows, cols)?;
-    if slice.len < need {
+    if slice.len() < need {
         return Err(MetalError::Shape(format!(
             "{label}: buffer too small ({} < {need} bytes for {rows}x{cols} bf16)",
-            slice.len
+            slice.len()
         )));
     }
     Ok(())
 }
 
 fn check_f32_bounds(label: &str, slice: BufferSlice<'_>, count: usize) -> Result<(), MetalError> {
+    if !slice.offset().is_multiple_of(4) {
+        return Err(MetalError::Shape(format!(
+            "{label}: f32 slice offset {} is not 4-byte aligned",
+            slice.offset()
+        )));
+    }
     let need = count
         .checked_mul(4)
         .ok_or_else(|| MetalError::Shape(format!("{label} f32 byte size overflow")))?;
-    if slice.len < need {
+    if slice.len() < need {
         return Err(MetalError::Shape(format!(
             "{label}: buffer too small ({} < {need} bytes for {count} f32)",
-            slice.len
+            slice.len()
         )));
     }
     Ok(())

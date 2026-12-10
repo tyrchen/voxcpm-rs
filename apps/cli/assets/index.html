@@ -2239,7 +2239,7 @@
 
     $('telemetryStrip').textContent =
       `TTFA: ${meta.ttfaMs}ms · RTF: ${meta.rtf.toFixed(3)} · Duration: ${meta.duration.toFixed(2)}s` +
-      (meta.memGb ? ` · Peak MLX: ${meta.memGb} GB` : '');
+      (meta.memGb ? ` · Peak Metal: ${meta.memGb} GB` : '');
 
     state.history.unshift({
       id: Date.now(),

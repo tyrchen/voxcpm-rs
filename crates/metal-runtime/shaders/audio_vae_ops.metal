@@ -205,16 +205,20 @@ kernel void conv_transpose1d_f32(
         device const float* x_ti = x + (ulong)ti * (ulong)c_in;
         device const float* w_k = w_co + (ulong)k * (ulong)c_in;
 
-        uint c4 = c_in / 4;
-        for (uint i = lane; i < c4; i += 32) {
-            uint base = i * 4;
-            float4 xv = *reinterpret_cast<device const float4*>(x_ti + base);
-            float4 wv = *reinterpret_cast<device const float4*>(w_k + base);
-            acc += dot(xv, wv);
-        }
-        uint rem = c4 * 4 + lane;
-        if (rem < c_in) {
-            acc = fma(x_ti[rem], w_k[rem], acc);
+        bool vec_aligned = ((c_in & 3u) == 0u) &&
+            ((((ulong)x_ti | (ulong)w_k) & 15ul) == 0ul);
+        if (vec_aligned) {
+            uint c4 = c_in / 4;
+            for (uint i = lane; i < c4; i += 32) {
+                uint base = i * 4;
+                float4 xv = *reinterpret_cast<device const float4*>(x_ti + base);
+                float4 wv = *reinterpret_cast<device const float4*>(w_k + base);
+                acc += dot(xv, wv);
+            }
+        } else {
+            for (uint i = lane; i < c_in; i += 32) {
+                acc = fma(x_ti[i], w_k[i], acc);
+            }
         }
     }
 

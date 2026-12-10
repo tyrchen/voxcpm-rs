@@ -995,6 +995,7 @@ struct DecoderBlockState {
 #[derive(Debug)]
 struct SampleRateConditionLayer {
     kind: SrCondKind,
+    num_buckets: usize,
     out_layer: Option<(Snake1d, CausalConv1d)>,
 }
 
@@ -1024,26 +1025,36 @@ impl SampleRateConditionLayer {
         ctx: &MetalContext,
         mut residency: Option<&mut MetalResidencySet>,
     ) -> Result<Self> {
-        let kind = match cond_type {
+        let (kind, num_buckets) = match cond_type {
             "scale_bias" | "scale_bias_init" => {
                 let (scale_embed, s_shape) = reader.load_f32_buffer(
                     &format!("{prefix}.scale_embed.weight"),
                     ctx,
                     residency.as_deref_mut(),
                 )?;
-                let (bias_embed, _) = reader.load_f32_buffer(
+                let (bias_embed, b_shape) = reader.load_f32_buffer(
                     &format!("{prefix}.bias_embed.weight"),
                     ctx,
                     residency.as_deref_mut(),
                 )?;
-                let channels = *s_shape.last().ok_or_else(|| {
-                    VoxCpmError::weight(format!("{prefix}.scale_embed.weight"), "empty shape")
-                })?;
-                SrCondKind::ScaleBias {
-                    scale_embed,
-                    bias_embed,
-                    channels,
+                if s_shape != b_shape || s_shape.len() != 2 {
+                    return Err(VoxCpmError::weight(
+                        format!("{prefix}.scale_embed.weight"),
+                        format!(
+                            "expected matching 2D scale/bias embed, got {s_shape:?} vs {b_shape:?}"
+                        ),
+                    ));
                 }
+                let num_buckets = s_shape[0];
+                let channels = s_shape[1];
+                (
+                    SrCondKind::ScaleBias {
+                        scale_embed,
+                        bias_embed,
+                        channels,
+                    },
+                    num_buckets,
+                )
             }
             "add" => {
                 let (cond_embed, shape) = reader.load_f32_buffer(
@@ -1051,13 +1062,19 @@ impl SampleRateConditionLayer {
                     ctx,
                     residency.as_deref_mut(),
                 )?;
-                let channels = *shape.last().ok_or_else(|| {
-                    VoxCpmError::weight(format!("{prefix}.cond_embed.weight"), "empty shape")
-                })?;
-                SrCondKind::Add {
-                    cond_embed,
-                    channels,
+                if shape.len() != 2 {
+                    return Err(VoxCpmError::weight(
+                        format!("{prefix}.cond_embed.weight"),
+                        format!("expected 2D cond_embed, got {shape:?}"),
+                    ));
                 }
+                (
+                    SrCondKind::Add {
+                        cond_embed,
+                        channels: shape[1],
+                    },
+                    shape[0],
+                )
             }
             "concat" => {
                 let (cond_embed, shape) = reader.load_f32_buffer(
@@ -1065,13 +1082,19 @@ impl SampleRateConditionLayer {
                     ctx,
                     residency.as_deref_mut(),
                 )?;
-                let cond_dim = *shape.last().ok_or_else(|| {
-                    VoxCpmError::weight(format!("{prefix}.cond_embed.weight"), "empty shape")
-                })?;
-                SrCondKind::Concat {
-                    cond_embed,
-                    cond_dim,
+                if shape.len() != 2 {
+                    return Err(VoxCpmError::weight(
+                        format!("{prefix}.cond_embed.weight"),
+                        format!("expected 2D cond_embed, got {shape:?}"),
+                    ));
                 }
+                (
+                    SrCondKind::Concat {
+                        cond_embed,
+                        cond_dim: shape[1],
+                    },
+                    shape[0],
+                )
             }
             other => {
                 return Err(VoxCpmError::Config(format!(
@@ -1104,7 +1127,11 @@ impl SampleRateConditionLayer {
             None
         };
 
-        Ok(Self { kind, out_layer })
+        Ok(Self {
+            kind,
+            num_buckets,
+            out_layer,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1119,6 +1146,12 @@ impl SampleRateConditionLayer {
         c_in: usize,
         sr_idx: usize,
     ) -> Result<TensorRef> {
+        if sr_idx >= self.num_buckets {
+            return Err(VoxCpmError::Config(format!(
+                "AudioVAE sr_bucket_idx {sr_idx} out of range for num_buckets={}",
+                self.num_buckets
+            )));
+        }
         let mut h = match &self.kind {
             SrCondKind::ScaleBias {
                 scale_embed,
