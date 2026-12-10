@@ -1,0 +1,381 @@
+version: 3
+kind: architecture
+title: VoxCPM2 · 6.25 Hz Inference Loop & Native Metal Memory
+subtitle: Single-CommandBatch Hot Path · Zero-Alloc ScratchArena · Apple Silicon Unified Memory
+theme: clean
+direction: TB
+seed: 42
+
+groups:
+  - id: cpu_outer
+    label: "6.25 Hz Outer Loop"
+    icon: rust
+    tier: 0
+    headerPosition: top-center
+    style: subtle
+    emphasis: default
+    childOrder: explicit
+    children:
+      - prefill_setup
+      - commit_sync
+      - audio_vae
+      - au_timepitch
+
+  - id: diffusion_stage
+    label: "CommandBatch · CFM Diffusion & Stop"
+    icon: bolt
+    tier: 1
+    headerPosition: top-center
+    style: solid
+    emphasis: accent
+    childOrder: explicit
+    children:
+      - stop_head
+      - dit_cond
+      - loc_dit
+
+  - id: ar_stage
+    label: "CommandBatch · AR LM"
+    icon: brain
+    tier: 2
+    headerPosition: top-center
+    style: solid
+    emphasis: primary
+    childOrder: explicit
+    children:
+      - loc_enc
+      - base_lm
+      - fsq
+      - res_lm
+
+  - id: umem_scope
+    label: "Unified Memory (~3.3 GB)"
+    icon: gpu
+    tier: 3
+    headerPosition: top-center
+    style: dashed
+    emphasis: secondary
+    childOrder: explicit
+    children:
+      - ping_pong
+      - kv_cache
+      - scratch_arena
+      - residency_set
+
+  - id: metal_base
+    label: "Metal 3 / M5 NAX & Physical Weights"
+    icon: chip
+    tier: 4
+    headerPosition: top-center
+    style: subtle
+    emphasis: muted
+    childOrder: explicit
+    children:
+      - aot_kernels
+      - weights_dense
+      - weights_quant
+
+nodes:
+  # ── Tier 0: Outer 6.25 Hz CPU Control & Streaming Audio ─────────────────
+  - id: prefill_setup
+    label: Prefill & Step Setup
+    sublabel: 160 ms · noise · reset arena
+    shape: pill
+    icon: layers
+    emphasis: default
+    group: cpu_outer
+
+  - id: commit_sync
+    label: Commit & Swap
+    sublabel: 1x wait · stop? · 3x swap
+    shape: diamond
+    emphasis: secondary
+    group: cpu_outer
+
+  - id: audio_vae
+    label: AudioVAE V2
+    sublabel: causal FP32 · 2-patch
+    shape: box
+    icon: gpu
+    badge: 48 kHz
+    emphasis: secondary
+    group: cpu_outer
+
+  - id: au_timepitch
+    label: AUNewTimePitch
+    sublabel: 0.5x-2x · CoreAudio/HTTP
+    shape: pill
+    icon: bolt
+    emphasis: secondary
+    group: cpu_outer
+
+  # ── Tier 1: Single CommandBatch — Stage A: CFM Diffusion & Stop ─────────
+  - id: dit_cond
+    label: DiT Cond
+    sublabel: lm+res -> [2, 1024]
+    shape: box
+    emphasis: accent
+    group: diffusion_stage
+
+  - id: loc_dit
+    label: LocDiT V2 · CFM
+    sublabel: 12L · FP32 Euler · CFG*
+    shape: box
+    icon: bolt
+    emphasis: primary
+    repeat: "x10"
+    group: diffusion_stage
+
+  - id: stop_head
+    label: Stop Head
+    sublabel: SiLU -> logits[2]
+    shape: hexagon
+    emphasis: muted
+    group: diffusion_stage
+
+  # ── Tier 2: Single CommandBatch — Stage B: Autoregressive Backbone ──────
+  - id: loc_enc
+    label: LocEnc
+    sublabel: "[4,64] -> [1,2048]"
+    shape: box
+    emphasis: accent
+    repeat: "x12"
+    group: ar_stage
+
+  - id: base_lm
+    label: BaseLM (TSLM)
+    sublabel: GQA 16Q/2KV · LongRoPE
+    shape: box
+    icon: brain
+    emphasis: primary
+    repeat: "x28"
+    group: ar_stage
+
+  - id: fsq
+    label: FSQ
+    sublabel: 512d · scale=9
+    shape: hexagon
+    emphasis: accent
+    group: ar_stage
+
+  - id: res_lm
+    label: ResidualLM (RALM)
+    sublabel: fusion · no RoPE
+    shape: box
+    icon: brain
+    emphasis: accent
+    repeat: "x8"
+    group: ar_stage
+
+  # ── Tier 3: Apple Silicon Unified Memory Zones ──────────────────────────
+  - id: ping_pong
+    label: Ping-Pong Bufs
+    sublabel: lm · res · prefix · x_f32
+    shape: box
+    badge: 25 KiB
+    emphasis: default
+    group: umem_scope
+
+  - id: kv_cache
+    label: Row-Major KV Cache
+    sublabel: 36L · [cap, 2KV, 128]
+    shape: cylinder
+    icon: db
+    badge: 18 KiB/tok
+    emphasis: default
+    group: umem_scope
+
+  - id: scratch_arena
+    label: ScratchArena
+    sublabel: 256B bump · mark/restore
+    shape: box
+    badge: 48 MiB
+    emphasis: accent
+    group: umem_scope
+
+  - id: residency_set
+    label: MetalResidencySet
+    sublabel: pinned weights + arena
+    shape: cylinder
+    icon: cloud
+    badge: 3.29 GB
+    emphasis: warn
+    group: umem_scope
+
+  # ── Tier 4: Physical Weight Packing & AOT Compute ───────────────────────
+  - id: aot_kernels
+    label: Metal 3 / M5 NAX
+    sublabel: GEMV · NAX 32x32 · SDPA
+    shape: hexagon
+    icon: chip
+    badge: 240 KiB AOT
+    emphasis: warn
+    group: metal_base
+
+  - id: weights_dense
+    label: BF16 / FP32 & LoRA
+    sublabel: DiT · Enc · VAE · A/B
+    shape: cylinder
+    icon: layers
+    emphasis: muted
+    group: metal_base
+
+  - id: weights_quant
+    label: Q8 / Q4 Affine
+    sublabel: pread U32 + scales (g=64)
+    shape: cylinder
+    icon: db
+    emphasis: muted
+    group: metal_base
+
+edges:
+  # ── Entry into Single CommandBatch ──────────────────────────────────────
+  - from: prefill_setup
+    to: dit_cond
+    label: begin_batch
+    step: "1"
+    role: flow
+    emphasis: primary
+
+  # ── Stage A: Diffusion & Stop ───────────────────────────────────────────
+  - from: dit_cond
+    to: loc_dit
+    label: dit_h
+    step: "2"
+    role: flow
+    emphasis: primary
+
+  - from: dit_cond
+    to: stop_head
+    label: lm_h
+    role: flow
+    style: dashed
+
+  # ── Stage B: Autoregressive Backbone (Same CommandBatch) ────────────────
+  - from: loc_dit
+    to: loc_enc
+    label: 4x64 patch
+    step: "3"
+    role: flow
+    emphasis: primary
+
+  - from: loc_enc
+    to: base_lm
+    label: embed
+    step: "4"
+    role: flow
+    emphasis: primary
+
+  - from: base_lm
+    to: fsq
+    label: h
+    step: "5"
+    role: flow
+    emphasis: primary
+
+  - from: fsq
+    to: res_lm
+    label: concat
+    step: "6"
+    role: flow
+    emphasis: primary
+
+  # ── Single Commit Back to CPU & Streaming Audio Out ─────────────────────
+  - from: res_lm
+    to: commit_sync
+    label: 1x commit
+    step: "7"
+    role: feedback
+    style: solid
+    emphasis: secondary
+    portHint:
+      from: right
+      to: bottom
+
+  - from: commit_sync
+    to: prefill_setup
+    label: 6.25 Hz loop (swap bufs)
+    role: feedback
+    style: dashed
+    emphasis: accent
+    portHint:
+      from: top
+      to: top
+
+  - from: commit_sync
+    to: audio_vae
+    label: 320 ms
+    step: "8"
+    role: flow
+    emphasis: secondary
+
+  - from: audio_vae
+    to: au_timepitch
+    label: 48 kHz
+    step: "9"
+    role: flow
+    emphasis: secondary
+
+  # ── GPU Stages -> Unified Memory (1-to-1 Aligned Columns, 0 Crossings) ──
+  - from: loc_enc
+    to: ping_pong
+    label: r/w state
+    role: dependency
+    style: dashed
+
+  - from: base_lm
+    to: kv_cache
+    label: append 36L KV
+    role: dependency
+    style: dashed
+
+  - from: fsq
+    to: scratch_arena
+    label: temp slices
+    role: dependency
+    style: dashed
+
+  - from: res_lm
+    to: residency_set
+    label: wired weights
+    role: dependency
+    style: dotted
+
+  # ── Unified Memory -> Physical Packing & AOT Kernels ────────────────────
+  - from: [ping_pong, kv_cache, scratch_arena]
+    to: aot_kernels
+    label: setBuffer(offset)
+    role: dependency
+    style: dotted
+
+  - from: residency_set
+    to: weights_dense
+    label: BF16 / LoRA
+    role: dependency
+    style: dotted
+
+  - from: residency_set
+    to: weights_quant
+    label: pread Q8/Q4
+    role: dependency
+    style: dotted
+
+legend:
+  position: bottom-right
+  items:
+    - label: 6.25 Hz hot path
+      style: solid
+      role: flow
+      emphasis: primary
+    - label: Commit & AR loop
+      style: dashed
+      role: feedback
+      emphasis: accent
+    - label: Memory & kernel binding
+      style: dotted
+      role: dependency
+      emphasis: muted
+
+layout:
+  pattern: tiered-stack
+  tierOrder: explicit

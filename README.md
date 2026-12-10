@@ -55,15 +55,21 @@ Running the official Python `openbmb/VoxCPM2` on Apple Silicon requires Python 3
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    A["Input Text<br/>CJK / EN / Mixed"] --> B["Bilingual Chunker<br/>+ OpenBMB Tokenizer"]
-    B --> C["MiniCPM-4 Backbone<br/>(Native Metal 3 / Metal 4 NAX)"]
-    C --> D["LocDiT CFM Diffusion<br/>FP32 Euler ODE + CFG-Zero*"]
-    D --> E["AudioVAE V2 Stateful Decode<br/>48 kHz Native PCM"]
-    E --> F["Apple AUNewTimePitch<br/>(iMovie-grade Preserve Pitch)"]
-    F --> G["CoreAudio / HTTP Stream / WAV"]
-```
+### System Architecture
+
+[![voxcpm-rs System Architecture](docs/diagrams/architecture.svg)](https://inkloom.app/d/tyr-chen/voxcpm-rs-architecture)
+
+<p align="center">
+  <em>Interactive view on <a href="https://inkloom.app/d/tyr-chen/voxcpm-rs-architecture">InkLoom</a> · Source: <a href="docs/diagrams/architecture.excalidraw">Excalidraw</a> · <a href="docs/diagrams/architecture.dsl.yaml">DSL</a></em>
+</p>
+
+### 6.25 Hz Inference Loop & Native Metal Memory Layout
+
+[![VoxCPM2 6.25 Hz Inference Loop & Native Metal Memory](docs/diagrams/inference-memory.svg)](https://inkloom.app/d/tyr-chen/voxcpm-rs-inference-memory)
+
+<p align="center">
+  <em>Interactive view on <a href="https://inkloom.app/d/tyr-chen/voxcpm-rs-inference-memory">InkLoom</a> · Source: <a href="docs/diagrams/inference-memory.excalidraw">Excalidraw</a> · <a href="docs/diagrams/inference-memory.dsl.yaml">DSL</a></em>
+</p>
 
 ### Engineering Highlights
 

@@ -1,0 +1,452 @@
+version: 3
+kind: architecture
+title: voxcpm-rs System Architecture
+subtitle: Zero-MLX Pure-Rust VoxCPM2 TTS & Voice Cloning · Dual-AOT Native Apple Metal 3 / M5 NAX
+theme: clean
+direction: TB
+seed: 42
+
+groups:
+  - id: tier_access
+    label: "apps/cli · Access & Delivery (#![forbid(unsafe)])"
+    icon: globe
+    tier: 0
+    headerPosition: top-center
+    style: subtle
+    emphasis: default
+    childOrder: explicit
+    children:
+      - cli_cmd
+      - studio_webui
+      - http_daemon
+      - audio_out
+
+  - id: tier_core
+    label: "crates/core · Safe Rust"
+    icon: rust
+    tier: 1
+    headerPosition: top-left
+    style: solid
+    emphasis: primary
+    childOrder: explicit
+    children:
+      - local_stores
+      - voice_prep
+      - mpsc_actor
+      - text_front
+
+  - id: tier_model
+    label: "VoxCPM2 · 6.25 Hz Pipeline"
+    icon: brain
+    tier: 2
+    headerPosition: top-center
+    style: solid
+    emphasis: accent
+    childOrder: explicit
+    children:
+      - loc_enc
+      - base_lm
+      - fsq
+      - res_lm
+      - loc_dit
+      - audio_vae
+
+  - id: tier_ffi
+    label: "Isolated unsafe FFI · Zero-MLX"
+    icon: gpu
+    tier: 3
+    headerPosition: top-left
+    style: dashed
+    emphasis: warn
+    childOrder: explicit
+    children:
+      - safetensors_loader
+      - metal_ctx
+      - metal_kernels
+      - au_timepitch
+
+  - id: tier_platform
+    label: "Platform"
+    icon: chip
+    tier: 4
+    headerPosition: top-left
+    style: subtle
+    emphasis: muted
+    childOrder: explicit
+    children:
+      - hf_checkpoints
+      - apple_silicon
+      - macos_audio
+
+nodes:
+  # ── Tier 0: Access & Delivery (apps/cli) ────────────────────────────────
+  - id: cli_cmd
+    label: voxcpm CLI
+    sublabel: speak · daemon · voice · auto-route
+    shape: pill
+    icon: rust
+    badge: 22 MB
+    group: tier_access
+
+  - id: studio_webui
+    label: Studio WebUI
+    sublabel: "/ · /docs · AudioWorklet"
+    shape: actor
+    icon: globe
+    group: tier_access
+
+  - id: http_daemon
+    label: Axum Server & Daemon
+    sublabel: /v1/tts · 30m idle unload
+    shape: box
+    icon: api
+    emphasis: primary
+    group: tier_access
+
+  - id: audio_out
+    label: Audio Outputs
+    sublabel: cpal · HTTP s16le · WAV
+    shape: pill
+    icon: bolt
+    badge: ~200 ms TTFA
+    emphasis: secondary
+    group: tier_access
+
+  # ── Tier 1: Orchestration & Conditioning (crates/core) ──────────────────
+  - id: local_stores
+    label: Voice & Dataset Store
+    sublabel: ~/.voxcpm · LoRA export
+    shape: cylinder
+    icon: db
+    group: tier_core
+
+  - id: voice_prep
+    label: Ref Prep & PromptCache
+    sublabel: 16k FFT · VAD · LRU cache
+    shape: box
+    icon: bolt
+    group: tier_core
+
+  - id: mpsc_actor
+    label: InferenceEngine Actor
+    sublabel: mpsc(16) -> 1 GPU OS thread
+    shape: queue
+    icon: server
+    emphasis: primary
+    group: tier_core
+
+  - id: text_front
+    label: Text & Tokenizer
+    sublabel: 30+ langs · CJK · 8 presets
+    shape: box
+    icon: layers
+    group: tier_core
+
+  # ── Tier 2: VoxCPM2 Neural Pipeline (Single CommandBatch @ 6.25 Hz) ─────
+  - id: loc_enc
+    label: LocEnc
+    sublabel: 4x64d -> LM
+    shape: box
+    emphasis: accent
+    repeat: "x12"
+    group: tier_model
+
+  - id: base_lm
+    label: BaseLM (TSLM)
+    sublabel: GQA 16Q/2KV · StopHead
+    shape: box
+    icon: brain
+    emphasis: primary
+    repeat: "x28"
+    group: tier_model
+
+  - id: fsq
+    label: FSQ
+    sublabel: 512d · s=9
+    shape: pill
+    emphasis: accent
+    group: tier_model
+
+  - id: res_lm
+    label: ResidualLM
+    sublabel: fusion · no RoPE
+    shape: box
+    icon: brain
+    emphasis: accent
+    repeat: "x8"
+    group: tier_model
+
+  - id: loc_dit
+    label: LocDiT V2 · CFM
+    sublabel: 10x Euler · CFG-Zero*
+    shape: box
+    icon: bolt
+    emphasis: primary
+    repeat: "x12"
+    group: tier_model
+
+  - id: audio_vae
+    label: AudioVAE V2
+    sublabel: causal FP32 · 2-patch
+    shape: box
+    icon: gpu
+    badge: 48 kHz
+    emphasis: secondary
+    group: tier_model
+
+  # ── Tier 3: Isolated unsafe FFI Boundary ────────────────────────────────
+  - id: safetensors_loader
+    label: Safetensors & LoRA
+    sublabel: direct pread · Q8/Q4/BF16
+    shape: box
+    icon: db
+    badge: ~320 ms
+    emphasis: warn
+    group: tier_ffi
+
+  - id: metal_ctx
+    label: MetalContext & Arena
+    sublabel: 1 CmdBuf · 48 MiB · Residency
+    shape: box
+    icon: gpu
+    badge: 3.29 GB
+    emphasis: warn
+    group: tier_ffi
+
+  - id: metal_kernels
+    label: Metal 3 / M5 NAX
+    sublabel: GEMV · NAX 32x32 · VAE
+    shape: box
+    icon: chip
+    badge: 240 KiB AOT
+    emphasis: warn
+    group: tier_ffi
+
+  - id: au_timepitch
+    label: AUNewTimePitch
+    sublabel: preserve-pitch · -6..+6 st
+    shape: box
+    icon: bolt
+    badge: 0.5x-2x
+    emphasis: warn
+    group: tier_ffi
+
+  # ── Tier 4: Hardware, OS & Weights ──────────────────────────────────────
+  - id: hf_checkpoints
+    label: Model & LoRA Storage
+    sublabel: HF Cache · .safetensors
+    shape: cylinder
+    icon: cloud
+    emphasis: muted
+    group: tier_platform
+
+  - id: apple_silicon
+    label: Apple Silicon GPU
+    sublabel: M1-M5 · Unified Memory
+    shape: hexagon
+    icon: chip
+    badge: 2x RT
+    emphasis: muted
+    group: tier_platform
+
+  - id: macos_audio
+    label: macOS Audio
+    sublabel: AudioToolbox · CoreAudio
+    shape: box
+    icon: server
+    emphasis: muted
+    group: tier_platform
+
+edges:
+  # ── Step 1: Entry -> Axum Server / Daemon ───────────────────────────────
+  - from: cli_cmd
+    to: http_daemon
+    label: auto-route
+    step: "1a"
+    role: flow
+
+  - from: studio_webui
+    to: http_daemon
+    label: HTTP
+    step: "1b"
+    role: flow
+
+  # ── Step 2: Daemon -> Local Stores & Actor Queue ────────────────────────
+  - from: http_daemon
+    to: local_stores
+    label: CRUD
+    role: dependency
+    style: dotted
+
+  - from: http_daemon
+    to: mpsc_actor
+    label: mpsc req
+    step: "2"
+    role: async
+    style: dashed
+    emphasis: primary
+
+  # ── Step 3: Conditioning Prep ───────────────────────────────────────────
+  - from: local_stores
+    to: voice_prep
+    label: profile
+    role: dependency
+    style: dotted
+
+  - from: mpsc_actor
+    to: voice_prep
+    label: WAV
+    step: "3a"
+    role: flow
+
+  - from: mpsc_actor
+    to: text_front
+    label: text
+    step: "3b"
+    role: flow
+
+  # ── Step 4: Enter Neural Pipeline ───────────────────────────────────────
+  - from: voice_prep
+    to: loc_enc
+    label: 16k latents
+    step: "4a"
+    role: flow
+    emphasis: accent
+
+  - from: text_front
+    to: base_lm
+    label: tokens
+    step: "4b"
+    role: flow
+    emphasis: primary
+
+  # ── Step 5: 6.25 Hz Neural Pipeline Spine ───────────────────────────────
+  - from: loc_enc
+    to: base_lm
+    label: embed
+    step: "5a"
+    role: flow
+    emphasis: primary
+
+  - from: base_lm
+    to: fsq
+    label: h
+    step: "5b"
+    role: flow
+    emphasis: primary
+
+  - from: fsq
+    to: res_lm
+    label: fuse
+    step: "5c"
+    role: flow
+    emphasis: primary
+
+  - from: res_lm
+    to: loc_dit
+    label: cond
+    step: "5d"
+    role: flow
+    emphasis: primary
+
+  # ── 6.25 Hz Autoregressive Feedback Loop ────────────────────────────────
+  - from: loc_dit
+    to: loc_enc
+    label: 6.25 Hz AR feedback (4x64d)
+    role: feedback
+    style: dashed
+    emphasis: accent
+
+  # ── Step 6-8: Decode -> TimePitch -> Streaming Output ───────────────────
+  - from: loc_dit
+    to: audio_vae
+    label: 2-patch
+    step: "6"
+    role: flow
+    emphasis: secondary
+
+  - from: audio_vae
+    to: au_timepitch
+    label: 48 kHz PCM
+    step: "7"
+    role: flow
+    emphasis: secondary
+
+  - from: au_timepitch
+    to: audio_out
+    label: 48 kHz Stream
+    step: "8"
+    role: feedback
+    style: solid
+    emphasis: secondary
+    portHint:
+      from: right
+      to: right
+
+  # ── GPU Execution & Weight Residency (Aligned, Minimal Crossing) ────────
+  - from: safetensors_loader
+    to: metal_ctx
+    label: residency
+    role: flow
+    style: solid
+
+  - from: [base_lm, res_lm]
+    to: metal_ctx
+    label: 1 CmdBuf + Arena
+    role: dependency
+    style: dashed
+
+  - from: metal_ctx
+    to: metal_kernels
+    label: dispatch
+    role: flow
+    style: dashed
+
+  - from: loc_dit
+    to: metal_kernels
+    label: NAX / CFM
+    role: dependency
+    style: dashed
+
+  # ── Hardware & Storage Dependencies ─────────────────────────────────────
+  - from: safetensors_loader
+    to: hf_checkpoints
+    label: pread
+    role: dependency
+    style: dotted
+
+  - from: [metal_ctx, metal_kernels]
+    to: apple_silicon
+    label: MTLCommandQueue
+    role: dependency
+    style: dotted
+
+  - from: au_timepitch
+    to: macos_audio
+    label: AudioUnitRender
+    role: dependency
+    style: dotted
+
+legend:
+  position: bottom-left
+  items:
+    - label: Forward pipeline (steps 1-8)
+      style: solid
+      role: flow
+      emphasis: primary
+    - label: Async mpsc / GPU dispatch
+      style: dashed
+      role: async
+      emphasis: default
+    - label: 6.25 Hz AR loop & PCM stream
+      style: dashed
+      role: feedback
+      emphasis: accent
+    - label: Hardware / storage dependency
+      style: dotted
+      role: dependency
+      emphasis: muted
+
+layout:
+  pattern: tiered-stack
+  tierOrder: explicit

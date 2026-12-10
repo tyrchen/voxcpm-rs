@@ -55,15 +55,21 @@
 
 ## 架构原理
 
-```mermaid
-flowchart LR
-    A["输入文本<br/>中/英/混读"] --> B["双语标点分段<br/>+ OpenBMB CJK 分词"]
-    B --> C["MiniCPM-4 主干<br/>(Native Metal 3 / Metal 4 NAX)"]
-    C --> D["LocDiT CFM 扩散<br/>FP32 Euler ODE + CFG-Zero*"]
-    D --> E["AudioVAE V2 有状态流式解码<br/>48 kHz 原生 PCM"]
-    E --> F["Apple AUNewTimePitch<br/>(iMovie 同款 Preserve Pitch)"]
-    F --> G["CoreAudio / HTTP Stream / WAV"]
-```
+### 系统总架构
+
+[![voxcpm-rs 系统总架构](docs/diagrams/architecture.svg)](https://inkloom.app/d/tyr-chen/voxcpm-rs-architecture)
+
+<p align="center">
+  <em>在 <a href="https://inkloom.app/d/tyr-chen/voxcpm-rs-architecture">InkLoom</a> 交互浏览 · 源文件：<a href="docs/diagrams/architecture.excalidraw">Excalidraw</a> · <a href="docs/diagrams/architecture.dsl.yaml">DSL</a></em>
+</p>
+
+### 6.25 Hz 推理循环与原生 Metal 内存布局
+
+[![VoxCPM2 6.25 Hz 推理循环与原生 Metal 内存布局](docs/diagrams/inference-memory.svg)](https://inkloom.app/d/tyr-chen/voxcpm-rs-inference-memory)
+
+<p align="center">
+  <em>在 <a href="https://inkloom.app/d/tyr-chen/voxcpm-rs-inference-memory">InkLoom</a> 交互浏览 · 源文件：<a href="docs/diagrams/inference-memory.excalidraw">Excalidraw</a> · <a href="docs/diagrams/inference-memory.dsl.yaml">DSL</a></em>
+</p>
 
 ### 关键工程实践
 
