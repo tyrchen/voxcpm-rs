@@ -1,0 +1,1301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>voxcpm-rs — Zero-MLX Native Apple Metal VoxCPM2 Engine</title>
+  <meta name="description" content="Pure Rust, Zero-MLX native Apple Metal 3 & Metal 4 NAX inference engine for VoxCPM2 48 kHz TTS and voice cloning. Sub-220ms TTFA, 2x real-time, 3.1 GB memory, single 22 MB macOS binary." />
+  <style>
+    :root {
+      --bg: #faf8f5;
+      --bg-subtle: #f3efe8;
+      --surface: #ffffff;
+      --ink: #181715;
+      --muted: #5c5750;
+      --border: #e6dfd4;
+      --accent: #c85a32;
+      --accent-dark: #a64623;
+      --accent-soft: #faeae3;
+      --teal: #1d6f63;
+      --teal-soft: #e4f3f0;
+      --code-bg: #1e1c1a;
+      --code-ink: #f4efe8;
+      --shadow-sm: 0 2px 8px rgba(24, 23, 21, 0.05);
+      --shadow-md: 0 12px 32px rgba(24, 23, 21, 0.08);
+      --radius: 16px;
+      --radius-sm: 10px;
+      --mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Sticky Header */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(250, 248, 245, 0.88);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 66px;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 18px;
+      color: var(--ink);
+      letter-spacing: -0.02em;
+    }
+    .brand:hover { text-decoration: none; }
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--accent), #e3824f);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      box-shadow: 0 4px 12px rgba(200, 90, 50, 0.25);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      font-size: 14px;
+      font-weight: 500;
+    }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--ink); text-decoration: none; }
+    .nav-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .lang-toggle {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 3px;
+    }
+    .lang-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .lang-btn.active {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: var(--shadow-sm);
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      padding: 12px 20px;
+      border-radius: 12px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: transform 0.12s ease, box-shadow 0.15s ease, background 0.15s ease;
+    }
+    .btn:hover { text-decoration: none; transform: translateY(-1px); }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+      box-shadow: 0 6px 18px rgba(200, 90, 50, 0.26);
+    }
+    .btn-primary:hover { background: var(--accent-dark); }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--ink);
+      border-color: var(--border);
+      box-shadow: var(--shadow-sm);
+    }
+    .btn-secondary:hover { background: var(--bg-subtle); }
+    .btn-sm { padding: 8px 14px; font-size: 13px; border-radius: 9px; }
+
+    /* Hero */
+    .hero {
+      padding: 72px 0 56px;
+      text-align: center;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--accent-soft);
+      color: var(--accent-dark);
+      border: 1px solid rgba(200, 90, 50, 0.2);
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 22px;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+    h1 {
+      font-size: clamp(34px, 5.2vw, 56px);
+      line-height: 1.08;
+      letter-spacing: -0.035em;
+      font-weight: 800;
+      max-width: 860px;
+      margin: 0 auto 20px;
+    }
+    .accent-text { color: var(--accent); }
+    .hero-sub {
+      font-size: clamp(16px, 2vw, 19px);
+      color: var(--muted);
+      max-width: 720px;
+      margin: 0 auto 30px;
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+      margin-bottom: 48px;
+    }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 16px;
+      text-align: left;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+      box-shadow: var(--shadow-sm);
+    }
+    .kpi-value {
+      font-size: 32px;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      color: var(--ink);
+      line-height: 1.1;
+      margin-bottom: 6px;
+    }
+    .kpi-value.teal { color: var(--teal); }
+    .kpi-value.accent { color: var(--accent); }
+    .kpi-label {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+    .kpi-note {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    /* Sections */
+    section { padding: 64px 0; }
+    .section-head {
+      margin-bottom: 34px;
+      max-width: 740px;
+    }
+    .section-tag {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      margin-bottom: 8px;
+    }
+    h2 {
+      font-size: clamp(26px, 3.4vw, 36px);
+      letter-spacing: -0.025em;
+      line-height: 1.18;
+      margin-bottom: 10px;
+    }
+    .section-desc { color: var(--muted); font-size: 16px; }
+
+    /* Bar Chart Comparison */
+    .chart-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 18px;
+      margin-bottom: 28px;
+    }
+    .chart-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+      box-shadow: var(--shadow-sm);
+    }
+    .chart-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+    .chart-sub {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 18px;
+    }
+    .bar-row { margin-bottom: 14px; }
+    .bar-row:last-child { margin-bottom: 0; }
+    .bar-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      margin-bottom: 6px;
+    }
+    .bar-name { font-weight: 600; }
+    .bar-val { font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
+    .bar-val.win { color: var(--teal); font-weight: 700; }
+    .bar-track {
+      height: 11px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.5s ease;
+    }
+    .bar-fill.rust { background: linear-gradient(90deg, var(--accent), #e3824f); }
+    .bar-fill.teal { background: linear-gradient(90deg, var(--teal), #2d9c8c); }
+    .bar-fill.mid { background: #b8afa2; }
+    .bar-fill.slow { background: #d5cdc1; }
+
+    /* Comparison Table */
+    .table-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow-x: auto;
+      box-shadow: var(--shadow-sm);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      min-width: 720px;
+    }
+    th, td {
+      padding: 14px 16px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--bg-subtle);
+      font-weight: 700;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    th.hl {
+      background: var(--accent-soft);
+      color: var(--accent-dark);
+    }
+    td.hl {
+      background: rgba(250, 234, 227, 0.28);
+      font-weight: 600;
+    }
+    tr:last-child td { border-bottom: none; }
+    .footnote {
+      margin-top: 12px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    /* Pipeline & Feature Grid */
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 10px;
+      margin-bottom: 28px;
+    }
+    .pipe-step {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 16px 14px;
+      position: relative;
+    }
+    .pipe-num {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+    .pipe-title { font-size: 13.5px; font-weight: 700; margin-bottom: 4px; }
+    .pipe-desc { font-size: 12px; color: var(--muted); line-height: 1.45; }
+
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+    .feature-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+      box-shadow: var(--shadow-sm);
+    }
+    .feature-badge {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--teal);
+      background: var(--teal-soft);
+      padding: 3px 9px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    .feature-card h3 { font-size: 16px; margin-bottom: 8px; }
+    .feature-card p { font-size: 13.5px; color: var(--muted); }
+
+    /* Code Tabs */
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 8px 14px;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--ink);
+      color: #fff;
+      border-color: var(--ink);
+    }
+    .code-box {
+      position: relative;
+      background: var(--code-bg);
+      color: var(--code-ink);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.65;
+      box-shadow: var(--shadow-md);
+    }
+    .copy-btn {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      background: rgba(255, 255, 255, 0.12);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: rgba(255, 255, 255, 0.22); }
+
+    /* Releases Section */
+    .release-latest {
+      background: var(--surface);
+      border: 1.5px solid rgba(200, 90, 50, 0.35);
+      border-radius: var(--radius);
+      padding: 28px;
+      box-shadow: var(--shadow-md);
+      margin-bottom: 22px;
+    }
+    .release-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    .release-tag-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .badge-latest {
+      background: var(--accent);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .release-ver {
+      font-family: var(--mono);
+      font-size: 22px;
+      font-weight: 800;
+    }
+    .release-date {
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .release-summary {
+      font-size: 14px;
+      color: var(--muted);
+      margin-bottom: 18px;
+      white-space: pre-line;
+    }
+    .asset-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 18px;
+    }
+    .release-list {
+      display: grid;
+      gap: 12px;
+    }
+    .release-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 16px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .release-status {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 10px;
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 36px 0 48px;
+      margin-top: 24px;
+      color: var(--muted);
+      font-size: 13.5px;
+    }
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+    }
+    .footer-links {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+
+    @media (max-width: 960px) {
+      .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+      .chart-grid { grid-template-columns: 1fr; }
+      .pipeline { grid-template-columns: repeat(2, 1fr); }
+      .feature-grid { grid-template-columns: 1fr; }
+      .nav-links { display: none; }
+    }
+    @media (max-width: 560px) {
+      .kpi-grid { grid-template-columns: 1fr; }
+      .pipeline { grid-template-columns: 1fr; }
+      .hero { padding: 48px 0 36px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="#">
+        <span class="brand-mark">VX2</span>
+        <span>voxcpm-rs</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#benchmarks" data-i18n="navBench">Benchmarks</a>
+        <a href="#architecture" data-i18n="navArch">Architecture</a>
+        <a href="#quickstart" data-i18n="navQuick">Quick Start</a>
+        <a href="#releases" data-i18n="navRel">macOS Releases</a>
+      </nav>
+      <div class="nav-right">
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button class="lang-btn active" id="btnEn" onclick="setLang('en')">EN</button>
+          <button class="lang-btn" id="btnZh" onclick="setLang('zh')">中文</button>
+        </div>
+        <a class="btn btn-secondary btn-sm" href="https://github.com/tyrchen/voxcpm-rs" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="eyebrow">
+          <span class="dot"></span>
+          <span data-i18n="eyebrow">Zero-MLX · Native Apple Metal 3 & Metal 4 NAX · Pure Rust</span>
+        </div>
+        <h1 data-i18n-html="heroTitle">Studio 48 kHz Voice Synthesis on Apple Silicon — <span class="accent-text">No Python, No MLX</span></h1>
+        <p class="hero-sub" data-i18n="heroSub">
+          A pure Rust, native Apple Metal inference engine for VoxCPM2. Ships as a single 22 MB macOS executable with embedded 240 KiB AOT Metal shaders — delivering sub-220 ms streaming latency, 2× real-time throughput, and iMovie-grade preserve-pitch speed control.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" id="heroDownloadBtn" href="#releases" data-i18n="heroDownload">Download macOS Release</a>
+          <a class="btn btn-secondary" href="#benchmarks" data-i18n="heroCompare">Compare vs. Python</a>
+          <a class="btn btn-secondary" href="https://github.com/tyrchen/voxcpm-rs" target="_blank" rel="noopener" data-i18n="heroGitHub">View on GitHub</a>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-value accent">~196 ms</div>
+            <div class="kpi-label" data-i18n="kpi1Label">Streaming First-Audio (TTFA)</div>
+            <div class="kpi-note" data-i18n="kpi1Note">Single CommandBatch + stateful AudioVAE V2</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-value teal">0.48–0.52</div>
+            <div class="kpi-label" data-i18n="kpi2Label">Real-Time Factor (~2× RT)</div>
+            <div class="kpi-note" data-i18n="kpi2Note">Apple M5 Pro Metal 4 NAX, VoxCPM2-8bit</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-value">3.1–3.3 GB</div>
+            <div class="kpi-label" data-i18n="kpi3Label">Peak Unified Memory</div>
+            <div class="kpi-note" data-i18n="kpi3Note">Half the 6–8+ GB footprint of PyTorch MPS</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-value">8.1 MB</div>
+            <div class="kpi-label" data-i18n="kpi4Label">macOS Release Archive</div>
+            <div class="kpi-note" data-i18n="kpi4Note">22 MB binary + 240 KiB embedded .metallib</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Benchmarks vs Python -->
+    <section id="benchmarks">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-tag" data-i18n="benchTag">Performance & Latency</div>
+          <h2 data-i18n="benchTitle">Built for Apple Silicon — Compared Against Python</h2>
+          <p class="section-desc" data-i18n="benchDesc">
+            Official Python VoxCPM2 relies on PyTorch MPS with <code>torch.compile</code> disabled (<code>optimize=False</code>), paying Python dispatch overhead and 6–8+ GB memory usage. <code>voxcpm-rs</code> compiles custom Metal 3 / Metal 4 NAX kernels ahead of time and packs an entire autoregressive patch into one GPU command buffer.
+          </p>
+        </div>
+
+        <div class="chart-grid">
+          <div class="chart-card">
+            <div class="chart-title" data-i18n="chart1Title">Throughput Speed (Higher = Faster than Real-Time)</div>
+            <div class="chart-sub" data-i18n="chart1Sub">Apple Silicon local inference · 1.0× = real-time playback threshold</div>
+            <div class="bar-row">
+              <div class="bar-meta">
+                <span class="bar-name">voxcpm-rs (Native Metal 4 NAX, 8-bit)</span>
+                <span class="bar-val win">~2.0× RT (RTF 0.48–0.52)</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill rust" style="width: 96%;"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta">
+                <span class="bar-name">Python mlx-audio (VoxCPM2-8bit)</span>
+                <span class="bar-val">~0.85× RT (RTF ~1.18)</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill mid" style="width: 42%;"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta">
+                <span class="bar-name">Python mlx-audio / PyTorch (BF16 on Mac)</span>
+                <span class="bar-val">~0.48× RT (slower than RT)</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill slow" style="width: 24%;"></div></div>
+            </div>
+          </div>
+
+          <div class="chart-card">
+            <div class="chart-title" data-i18n="chart2Title">Peak Unified Memory Footprint (Lower is Better)</div>
+            <div class="chart-sub" data-i18n="chart2Sub">Unified RAM required during 48 kHz synthesis on macOS</div>
+            <div class="bar-row">
+              <div class="bar-meta">
+                <span class="bar-name">voxcpm-rs (Zero-MLX Metal, 8-bit)</span>
+                <span class="bar-val win">3.1–3.3 GB</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill teal" style="width: 41%;"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta">
+                <span class="bar-name">voxcpm-rs (Legacy Rust + mlx-rs, 8-bit)</span>
+                <span class="bar-val">3.9–5.7 GB</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill mid" style="width: 64%;"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta">
+                <span class="bar-name">Official Python VoxCPM2 (PyTorch MPS, BF16)</span>
+                <span class="bar-val">6.0–8.0+ GB</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill slow" style="width: 96%;"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="colMetric">Metric</th>
+                <th class="hl">voxcpm-rs (Native Metal 3/4 NAX)</th>
+                <th data-i18n="colPyMps">Python VoxCPM2 (PyTorch MPS)</th>
+                <th data-i18n="colPyMlx">Python mlx-audio (8-bit)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-i18n="rowRuntime">Runtime Stack</td>
+                <td class="hl" data-i18n="rowRuntimeRs">Zero dependencies (macOS system frameworks only)</td>
+                <td data-i18n="rowRuntimePy">Python 3.10–3.12 + PyTorch + torchaudio (~4+ GB)</td>
+                <td data-i18n="rowRuntimeMlx">Python + C++ MLX + external mlx.metallib</td>
+              </tr>
+              <tr>
+                <td data-i18n="rowSize">Install Footprint</td>
+                <td class="hl" data-i18n="rowSizeRs">8.1 MB tarball / 22 MB binary (240 KiB AOT shaders)</td>
+                <td data-i18n="rowSizePy">Multi-GB virtualenv</td>
+                <td data-i18n="rowSizeMlx">Hundreds of MB + 183–226 MB metallib</td>
+              </tr>
+              <tr>
+                <td data-i18n="rowCold">Cold Model Load</td>
+                <td class="hl" data-i18n="rowColdRs">~320–540 ms (direct pread into Unified Memory)</td>
+                <td data-i18n="rowColdPy">Several seconds (Python imports + MPS warmup)</td>
+                <td data-i18n="rowColdMlx">~1–3 s (Python import + graph warmup)</td>
+              </tr>
+              <tr>
+                <td data-i18n="rowTtfa">Streaming TTFA</td>
+                <td class="hl" data-i18n="rowTtfaRs">~196–220 ms (zero-shot) · ~460–980 ms (cold clone)</td>
+                <td data-i18n="rowTtfaPy">High (eager per-op Python MPS dispatch)</td>
+                <td data-i18n="rowTtfaMlx">~400–800 ms</td>
+              </tr>
+              <tr>
+                <td data-i18n="rowRtf">Real-Time Factor (RTF)</td>
+                <td class="hl" data-i18n="rowRtfRs">0.48–0.52 (~2.0× faster than real-time)</td>
+                <td data-i18n="rowRtfPy">Slower than real-time on Mac (optimize=False)</td>
+                <td data-i18n="rowRtfMlx">~1.18 (~0.85× real-time on 8-bit)</td>
+              </tr>
+              <tr>
+                <td data-i18n="rowMem">Peak Memory</td>
+                <td class="hl">3.1–3.3 GB</td>
+                <td>6.0–8.0+ GB</td>
+                <td>~3.5–4.5 GB</td>
+              </tr>
+              <tr>
+                <td data-i18n="rowPitch">Preserve-Pitch Speed</td>
+                <td class="hl" data-i18n="rowPitchRs">Apple AUNewTimePitch (0.5x–2.0x, iMovie engine)</td>
+                <td data-i18n="rowPitchNone">Not built-in</td>
+                <td data-i18n="rowPitchNone2">Not built-in</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="footnote" data-i18n="benchFootnote">
+          Measurements for voxcpm-rs were recorded locally on Apple M5 Pro (64 GB) with mlx-community/VoxCPM2-8bit (48 kHz output). Official OpenBMB Python benchmarks reach RTF ~0.30 on NVIDIA RTX 4090 (CUDA + torch.compile), while Apple Silicon MPS disables torch.compile; Python mlx-audio figures reflect published mlx-community/VoxCPM2-8bit benchmark cards.
+        </p>
+      </div>
+    </section>
+
+    <!-- Architecture -->
+    <section id="architecture" style="background: var(--bg-subtle); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-tag" data-i18n="archTag">Architecture</div>
+          <h2 data-i18n="archTitle">Engineered End-to-End for Unified Memory</h2>
+          <p class="section-desc" data-i18n="archDesc">
+            Every compute kernel — from MLX-affine 4/8-bit QMV/QMM and Metal 4 NAX tensor ops to FP32 AudioVAE V2 transposed convolutions — runs natively on Metal with zero host round-trips per patch.
+          </p>
+        </div>
+
+        <div class="pipeline">
+          <div class="pipe-step">
+            <div class="pipe-num">01</div>
+            <div class="pipe-title" data-i18n="p1Title">Text & Chunker</div>
+            <div class="pipe-desc" data-i18n="p1Desc">Bilingual punctuation splitter + OpenBMB tokenizer</div>
+          </div>
+          <div class="pipe-step">
+            <div class="pipe-num">02</div>
+            <div class="pipe-title" data-i18n="p2Title">MiniCPM-4 LM</div>
+            <div class="pipe-desc" data-i18n="p2Desc">Metal 4 NAX + affine 4/8-bit QMV + LongRoPE KV cache</div>
+          </div>
+          <div class="pipe-step">
+            <div class="pipe-num">03</div>
+            <div class="pipe-title" data-i18n="p3Title">LocDiT CFM</div>
+            <div class="pipe-desc" data-i18n="p3Desc">BF16 NAX velocity estimator + FP32 Euler ODE & CFG-Zero*</div>
+          </div>
+          <div class="pipe-step">
+            <div class="pipe-num">04</div>
+            <div class="pipe-title" data-i18n="p4Title">AudioVAE V2</div>
+            <div class="pipe-desc" data-i18n="p4Desc">Stateful FP32 Metal decoder (&lt;1e-4 vs batch) at 48 kHz</div>
+          </div>
+          <div class="pipe-step">
+            <div class="pipe-num">05</div>
+            <div class="pipe-title" data-i18n="p5Title">AUNewTimePitch</div>
+            <div class="pipe-desc" data-i18n="p5Desc">macOS AudioToolbox spectral-coherent preserve-pitch DSP</div>
+          </div>
+          <div class="pipe-step">
+            <div class="pipe-num">06</div>
+            <div class="pipe-title" data-i18n="p6Title">CoreAudio / HTTP</div>
+            <div class="pipe-desc" data-i18n="p6Desc">Real-time playback, PCM streaming, Studio WebUI & WAV</div>
+          </div>
+        </div>
+
+        <div class="feature-grid">
+          <div class="feature-card">
+            <span class="feature-badge">Metal 3 + Metal 4 NAX</span>
+            <h3 data-i18n="f1Title">Dual AOT Embedded Shaders</h3>
+            <p data-i18n="f1Desc">Compiles both portable Metal 3.1/3.2 (M1–M4) and Metal 4 NAX (M5+) shader libraries at build time into 240 KiB of static bytes. Never breaks from external metallib version mismatches.</p>
+          </div>
+          <div class="feature-card">
+            <span class="feature-badge">Zero-Sync Hot Path</span>
+            <h3 data-i18n="f2Title">One CommandBatch Per Patch</h3>
+            <p data-i18n="f2Desc">Encodes the entire 10-step CFM ODE, stop head, LocEnc, base_lm, FSQ, and residual_lm into a single Metal command buffer backed by a bump-reset ScratchArena.</p>
+          </div>
+          <div class="feature-card">
+            <span class="feature-badge">#![forbid(unsafe_code)]</span>
+            <h3 data-i18n="f3Title">Audited Safe Rust Core</h3>
+            <p data-i18n="f3Desc">All Metal and AudioToolbox FFI is isolated inside two thin crates with bounds-checked APIs, keeping voxcpm-rs-core and voxcpm-cli 100% safe Rust.</p>
+          </div>
+          <div class="feature-card">
+            <span class="feature-badge">5 Voice Modes</span>
+            <h3 data-i18n="f4Title">Zero-Shot to Ultimate Clone</h3>
+            <p data-i18n="f4Desc">Supports multilingual zero-shot, 8 voice-design presets, 5–15 s quick reference clone, transcript-aligned Ultimate Clone, and runtime LoRA hot-swap.</p>
+          </div>
+          <div class="feature-card">
+            <span class="feature-badge">Daemon + Studio WebUI</span>
+            <h3 data-i18n="f5Title">Always-Warm Local Service</h3>
+            <p data-i18n="f5Desc">CLI auto-routes to voxcpm daemon to reuse resident weights and PromptCache, auto-unloads after 30m idle, and serves a bilingual Studio WebUI on localhost:8080.</p>
+          </div>
+          <div class="feature-card">
+            <span class="feature-badge">AudioToolbox.framework</span>
+            <h3 data-i18n="f6Title">iMovie-Grade Time Stretch</h3>
+            <p data-i18n="f6Desc">Native Apple AUNewTimePitch delivers natural 0.5x–2.0x speed adjustment with zero pitch drift and transient preservation — no robotic WSOLA artifacts.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start -->
+    <section id="quickstart">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-tag" data-i18n="quickTag">Quick Start</div>
+          <h2 data-i18n="quickTitle">Up and Running in 30 Seconds</h2>
+          <p class="section-desc" data-i18n="quickDesc">
+            Install the standalone macOS Apple Silicon binary, launch the Studio WebUI & daemon, or embed <code>voxcpm-rs-core</code> directly in your Rust application.
+          </p>
+        </div>
+
+        <div class="tabs">
+          <button class="tab-btn active" onclick="showTab('install', this)" data-i18n="tabInstall">macOS Prebuilt Binary</button>
+          <button class="tab-btn" onclick="showTab('daemon', this)" data-i18n="tabDaemon">Daemon & WebUI</button>
+          <button class="tab-btn" onclick="showTab('rust', this)" data-i18n="tabRust">Rust Crate</button>
+        </div>
+
+        <div class="code-box">
+          <button class="copy-btn" onclick="copyCode()" id="copyBtn" data-i18n="copy">Copy</button>
+          <pre id="codeDisplay"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Releases Showcase -->
+    <section id="releases" style="background: var(--bg-subtle); border-top: 1px solid var(--border);">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-tag" data-i18n="relTag">macOS Apple Silicon Releases</div>
+          <h2 data-i18n="relTitle">Prebuilt Standalone Binaries</h2>
+          <p class="section-desc" data-i18n="relDesc">
+            Every tagged version publishes a self-contained <code>aarch64-apple-darwin</code> binary archive with SHA-256 checksum directly from GitHub Releases.
+          </p>
+        </div>
+
+        <div id="releaseLatestMount"></div>
+        <div class="release-list" id="releaseHistoryMount"></div>
+        <div class="release-status" id="releaseStatus"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        <strong>voxcpm-rs</strong> · MIT License · <span data-i18n="footerCredit">Powered by OpenBMB VoxCPM2 & Apple Metal</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/tyrchen/voxcpm-rs" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/tyrchen/voxcpm-rs/blob/master/README.md" target="_blank" rel="noopener">README (EN)</a>
+        <a href="https://github.com/tyrchen/voxcpm-rs/blob/master/README.zh-CN.md" target="_blank" rel="noopener">中文文档</a>
+        <a href="https://github.com/tyrchen/voxcpm-rs/releases" target="_blank" rel="noopener" data-i18n="footerRel">All Releases</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const REPO = 'tyrchen/voxcpm-rs';
+    let currentLang = 'en';
+    let currentTab = 'install';
+    let loadedReleases = [];
+
+    const I18N = {
+      en: {
+        navBench: 'Benchmarks',
+        navArch: 'Architecture',
+        navQuick: 'Quick Start',
+        navRel: 'macOS Releases',
+        eyebrow: 'Zero-MLX · Native Apple Metal 3 & Metal 4 NAX · Pure Rust',
+        heroTitle: 'Studio 48 kHz Voice Synthesis on Apple Silicon — <span class="accent-text">No Python, No MLX</span>',
+        heroSub: 'A pure Rust, native Apple Metal inference engine for VoxCPM2. Ships as a single 22 MB macOS executable with embedded 240 KiB AOT Metal shaders — delivering sub-220 ms streaming latency, 2× real-time throughput, and iMovie-grade preserve-pitch speed control.',
+        heroDownload: 'Download macOS Release',
+        heroCompare: 'Compare vs. Python',
+        heroGitHub: 'View on GitHub',
+        kpi1Label: 'Streaming First-Audio (TTFA)',
+        kpi1Note: 'Single CommandBatch + stateful AudioVAE V2',
+        kpi2Label: 'Real-Time Factor (~2× RT)',
+        kpi2Note: 'Apple M5 Pro Metal 4 NAX, VoxCPM2-8bit',
+        kpi3Label: 'Peak Unified Memory',
+        kpi3Note: 'Half the 6–8+ GB footprint of PyTorch MPS',
+        kpi4Label: 'macOS Release Archive',
+        kpi4Note: '22 MB binary + 240 KiB embedded .metallib',
+        benchTag: 'Performance & Latency',
+        benchTitle: 'Built for Apple Silicon — Compared Against Python',
+        benchDesc: 'Official Python VoxCPM2 relies on PyTorch MPS with torch.compile disabled (optimize=False), paying Python dispatch overhead and 6–8+ GB memory usage. voxcpm-rs compiles custom Metal 3 / Metal 4 NAX kernels ahead of time and packs an entire autoregressive patch into one GPU command buffer.',
+        chart1Title: 'Throughput Speed (Higher = Faster than Real-Time)',
+        chart1Sub: 'Apple Silicon local inference · 1.0× = real-time playback threshold',
+        chart2Title: 'Peak Unified Memory Footprint (Lower is Better)',
+        chart2Sub: 'Unified RAM required during 48 kHz synthesis on macOS',
+        colMetric: 'Metric',
+        colPyMps: 'Python VoxCPM2 (PyTorch MPS)',
+        colPyMlx: 'Python mlx-audio (8-bit)',
+        rowRuntime: 'Runtime Stack',
+        rowRuntimeRs: 'Zero dependencies (macOS system frameworks only)',
+        rowRuntimePy: 'Python 3.10–3.12 + PyTorch + torchaudio (~4+ GB)',
+        rowRuntimeMlx: 'Python + C++ MLX + external mlx.metallib',
+        rowSize: 'Install Footprint',
+        rowSizeRs: '8.1 MB tarball / 22 MB binary (240 KiB AOT shaders)',
+        rowSizePy: 'Multi-GB virtualenv',
+        rowSizeMlx: 'Hundreds of MB + 183–226 MB metallib',
+        rowCold: 'Cold Model Load',
+        rowColdRs: '~320–540 ms (direct pread into Unified Memory)',
+        rowColdPy: 'Several seconds (Python imports + MPS warmup)',
+        rowColdMlx: '~1–3 s (Python import + graph warmup)',
+        rowTtfa: 'Streaming TTFA',
+        rowTtfaRs: '~196–220 ms (zero-shot) · ~460–980 ms (cold clone)',
+        rowTtfaPy: 'High (eager per-op Python MPS dispatch)',
+        rowTtfaMlx: '~400–800 ms',
+        rowRtf: 'Real-Time Factor (RTF)',
+        rowRtfRs: '0.48–0.52 (~2.0× faster than real-time)',
+        rowRtfPy: 'Slower than real-time on Mac (optimize=False)',
+        rowRtfMlx: '~1.18 (~0.85× real-time on 8-bit)',
+        rowMem: 'Peak Memory',
+        rowPitch: 'Preserve-Pitch Speed',
+        rowPitchRs: 'Apple AUNewTimePitch (0.5x–2.0x, iMovie engine)',
+        rowPitchNone: 'Not built-in',
+        rowPitchNone2: 'Not built-in',
+        benchFootnote: 'Measurements for voxcpm-rs were recorded locally on Apple M5 Pro (64 GB) with mlx-community/VoxCPM2-8bit (48 kHz output). Official OpenBMB Python benchmarks reach RTF ~0.30 on NVIDIA RTX 4090 (CUDA + torch.compile), while Apple Silicon MPS disables torch.compile; Python mlx-audio figures reflect published mlx-community/VoxCPM2-8bit benchmark cards.',
+        archTag: 'Architecture',
+        archTitle: 'Engineered End-to-End for Unified Memory',
+        archDesc: 'Every compute kernel — from MLX-affine 4/8-bit QMV/QMM and Metal 4 NAX tensor ops to FP32 AudioVAE V2 transposed convolutions — runs natively on Metal with zero host round-trips per patch.',
+        p1Title: 'Text & Chunker',
+        p1Desc: 'Bilingual punctuation splitter + OpenBMB tokenizer',
+        p2Title: 'MiniCPM-4 LM',
+        p2Desc: 'Metal 4 NAX + affine 4/8-bit QMV + LongRoPE KV cache',
+        p3Title: 'LocDiT CFM',
+        p3Desc: 'BF16 NAX velocity estimator + FP32 Euler ODE & CFG-Zero*',
+        p4Title: 'AudioVAE V2',
+        p4Desc: 'Stateful FP32 Metal decoder (<1e-4 vs batch) at 48 kHz',
+        p5Title: 'AUNewTimePitch',
+        p5Desc: 'macOS AudioToolbox spectral-coherent preserve-pitch DSP',
+        p6Title: 'CoreAudio / HTTP',
+        p6Desc: 'Real-time playback, PCM streaming, Studio WebUI & WAV',
+        f1Title: 'Dual AOT Embedded Shaders',
+        f1Desc: 'Compiles both portable Metal 3.1/3.2 (M1–M4) and Metal 4 NAX (M5+) shader libraries at build time into 240 KiB of static bytes. Never breaks from external metallib version mismatches.',
+        f2Title: 'One CommandBatch Per Patch',
+        f2Desc: 'Encodes the entire 10-step CFM ODE, stop head, LocEnc, base_lm, FSQ, and residual_lm into a single Metal command buffer backed by a bump-reset ScratchArena.',
+        f3Title: 'Audited Safe Rust Core',
+        f3Desc: 'All Metal and AudioToolbox FFI is isolated inside two thin crates with bounds-checked APIs, keeping voxcpm-rs-core and voxcpm-cli 100% safe Rust.',
+        f4Title: 'Zero-Shot to Ultimate Clone',
+        f4Desc: 'Supports multilingual zero-shot, 8 voice-design presets, 5–15 s quick reference clone, transcript-aligned Ultimate Clone, and runtime LoRA hot-swap.',
+        f5Title: 'Always-Warm Local Service',
+        f5Desc: 'CLI auto-routes to voxcpm daemon to reuse resident weights and PromptCache, auto-unloads after 30m idle, and serves a bilingual Studio WebUI on localhost:8080.',
+        f6Title: 'iMovie-Grade Time Stretch',
+        f6Desc: 'Native Apple AUNewTimePitch delivers natural 0.5x–2.0x speed adjustment with zero pitch drift and transient preservation — no robotic WSOLA artifacts.',
+        quickTag: 'Quick Start',
+        quickTitle: 'Up and Running in 30 Seconds',
+        quickDesc: 'Install the standalone macOS Apple Silicon binary, launch the Studio WebUI & daemon, or embed voxcpm-rs-core directly in your Rust application.',
+        tabInstall: 'macOS Prebuilt Binary',
+        tabDaemon: 'Daemon & WebUI',
+        tabRust: 'Rust Crate',
+        copy: 'Copy',
+        copied: 'Copied!',
+        relTag: 'macOS Apple Silicon Releases',
+        relTitle: 'Prebuilt Standalone Binaries',
+        relDesc: 'Every tagged version publishes a self-contained aarch64-apple-darwin binary archive with SHA-256 checksum directly from GitHub Releases.',
+        latestBadge: 'Latest Release',
+        dlMac: 'Download macOS arm64',
+        dlSha: 'SHA-256',
+        viewNotes: 'Release Notes',
+        relLive: 'Synced live from GitHub Releases API.',
+        relFallback: 'Showing cached release snapshot (GitHub API unavailable or rate-limited).',
+        footerCredit: 'Powered by OpenBMB VoxCPM2 & Apple Metal',
+        footerRel: 'All Releases',
+      },
+      zh: {
+        navBench: '性能对比',
+        navArch: '架构设计',
+        navQuick: '快速上手',
+        navRel: 'macOS 发行版',
+        eyebrow: 'Zero-MLX · 原生 Apple Metal 3 & Metal 4 NAX · 纯 Rust',
+        heroTitle: 'Apple Silicon 原生 48 kHz 语音合成引擎 — <span class="accent-text">零 Python，零 MLX</span>',
+        heroSub: '纯 Rust 编写的 VoxCPM2 原生 Apple Metal 推理引擎。仅单个 22 MB macOS 可执行文件（发行包 8.1 MB），内置 240 KiB 编译期 AOT Metal 着色器——实现 ~196–220 ms 流式首音延迟、~2× 实时吞吐与 iMovie 同款变速保调。',
+        heroDownload: '下载 macOS 发行版',
+        heroCompare: '对比 Python 性能',
+        heroGitHub: '访问 GitHub 仓库',
+        kpi1Label: '流式首音延迟 (TTFA)',
+        kpi1Note: '单 CommandBatch + 有状态 AudioVAE V2',
+        kpi2Label: '实时率 RTF（~2× 实时）',
+        kpi2Note: 'Apple M5 Pro Metal 4 NAX · VoxCPM2-8bit',
+        kpi3Label: '峰值统一内存',
+        kpi3Note: '仅为 Python PyTorch MPS (6–8+ GB) 一半',
+        kpi4Label: 'macOS 发行压缩包',
+        kpi4Note: '22 MB 单二进制 + 内嵌 240 KiB .metallib',
+        benchTag: '性能与低延迟优势',
+        benchTitle: '专为 Apple Silicon 打造 — 全面领先 Python 方案',
+        benchDesc: '官方 Python 版 VoxCPM2 在 Mac 上走 PyTorch MPS 时必须关闭 torch.compile (optimize=False)，承受较高的 Python 逐算子调度开销与 6–8+ GB 内存占用。voxcpm-rs 编译期 AOT 生成 Metal 3 / Metal 4 NAX 核函数，将完整自回归 Patch 打包进单次 GPU CommandBatch。',
+        chart1Title: '生成吞吐速度（越高越快，1.0× 为实时播放基准）',
+        chart1Sub: 'Apple Silicon 本地推理吞吐对比',
+        chart2Title: '峰值统一内存占用（越低越省）',
+        chart2Sub: 'macOS 本地合成 48 kHz 音频时的统一内存峰值',
+        colMetric: '对比指标',
+        colPyMps: '官方 Python VoxCPM2 (PyTorch MPS)',
+        colPyMlx: 'Python mlx-audio (8-bit)',
+        rowRuntime: '运行时依赖',
+        rowRuntimeRs: '零外部依赖（仅链接 macOS 系统框架）',
+        rowRuntimePy: 'Python 3.10–3.12 + PyTorch + torchaudio（约 4+ GB）',
+        rowRuntimeMlx: 'Python + C++ MLX 运行时 + 外部 mlx.metallib',
+        rowSize: '分发与安装体积',
+        rowSizeRs: '8.1 MB 压缩包 / 22 MB 单文件（内嵌 240 KiB 着色器）',
+        rowSizePy: '数 GB 虚拟环境',
+        rowSizeMlx: '数百 MB 环境 + 183–226 MB 外部 metallib',
+        rowCold: '冷启动加载',
+        rowColdRs: '~320–540 ms（pread 零拷贝直读统一内存）',
+        rowColdPy: '数秒（Python 导入 + MPS 预热）',
+        rowColdMlx: '~1–3 秒（Python 导入 + 惰性建图）',
+        rowTtfa: '流式首音延迟 (TTFA)',
+        rowTtfaRs: '~196–220 ms（零样本）· ~460–980 ms（冷克隆）',
+        rowTtfaPy: '较高（Eager 逐算子 Python MPS 调度）',
+        rowTtfaMlx: '~400–800 ms',
+        rowRtf: '实时率 (RTF)',
+        rowRtfRs: '0.48–0.52（约 2.0× 快于实时）',
+        rowRtfPy: 'Mac MPS 慢于实时（optimize=False）',
+        rowRtfMlx: '~1.18（8-bit 约 0.85× 实时）',
+        rowMem: '峰值统一内存',
+        rowPitch: '变速不变调',
+        rowPitchRs: 'Apple AUNewTimePitch（0.5x–2.0x，iMovie 同款）',
+        rowPitchNone: '无内置',
+        rowPitchNone2: '无内置',
+        benchFootnote: 'voxcpm-rs 数据实测于 Apple M5 Pro（64 GB）+ mlx-community/VoxCPM2-8bit（48 kHz 输出）。官方 OpenBMB Python 在 NVIDIA RTX 4090（CUDA + torch.compile）可达 RTF ~0.30，但在 Apple Silicon MPS 上无法开启 torch.compile；Python mlx-audio 数据来自 mlx-community/VoxCPM2-8bit 公开基准卡片。',
+        archTag: '底层架构',
+        archTitle: '面向 Apple Silicon 统一内存的端到端原生设计',
+        archDesc: '从 MLX 仿射 4/8-bit QMV/QMM、Metal 4 NAX 张量矩阵乘到 FP32 AudioVAE V2 转置卷积，全部原生运行在 Metal GPU 上，每个 Patch 仅需一次同步。',
+        p1Title: '文本与双语分段',
+        p1Desc: '中英标点智能切分 + OpenBMB 分词器',
+        p2Title: 'MiniCPM-4 主干',
+        p2Desc: 'Metal 4 NAX + 4/8-bit QMV + LongRoPE KV Cache',
+        p3Title: 'LocDiT CFM 扩散',
+        p3Desc: 'BF16 NAX 速度估计 + FP32 Euler ODE & CFG-Zero*',
+        p4Title: 'AudioVAE V2 解码',
+        p4Desc: '纯 Metal FP32 有状态流式解码（<1e-4 误差）48 kHz',
+        p5Title: 'AUNewTimePitch',
+        p5Desc: 'macOS AudioToolbox 频峰相位锁定变速保调',
+        p6Title: 'CoreAudio / HTTP',
+        p6Desc: '本地实时播放、PCM 流式输出、Studio WebUI 与 WAV',
+        f1Title: 'Metal 3 + Metal 4 NAX 双 AOT 内嵌',
+        f1Desc: '编译期同时生成通用 Metal 3.1/3.2（M1–M4）与 Metal 4 NAX（M5+）双着色器库并静态内嵌（240 KiB），彻底告别外部 metallib 版本错配。',
+        f2Title: '单 CommandBatch 零同步热路径',
+        f2Desc: '将 10 步 CFM ODE、Stop Head、LocEnc、base_lm、FSQ 与 residual_lm 全部编码进单次 Metal 命令缓冲区，配合 ScratchArena 零堆分配运行。',
+        f3Title: '严格安全边界（100% 安全核心）',
+        f3Desc: '所有 Metal 与 AudioToolbox FFI 严格隔离在两个独立薄 crate 中并完整边界校验，核心库与 CLI 全程开启 #![forbid(unsafe_code)]。',
+        f4Title: '覆盖 5 种合成与克隆模式',
+        f4Desc: '支持多语种零样本、8 组声音设计预设、5–15 秒快速克隆、高保真逐字稿续写克隆，以及运行时 LoRA 热插拔。',
+        f5Title: '常驻后台 Daemon + Studio WebUI',
+        f5Desc: 'CLI 自动复用本地后台 Daemon 的驻留权重与 PromptCache，空闲 30 分钟自动卸载释放内存，并在 localhost:8080 提供双语 WebUI。',
+        f6Title: 'Apple iMovie 同款原生变速保调',
+        f6Desc: '直调 macOS AudioToolbox AUNewTimePitch 实现 0.5x–2.0x 自然变速不变调与瞬态保护，消除传统 WSOLA 机械感。',
+        quickTag: '快速开始',
+        quickTitle: '30 秒内跑通本地 48 kHz 语音合成',
+        quickDesc: '直接下载预编译 macOS Apple Silicon 独立二进制、一键启动后台服务与 WebUI，或在你的 Rust 项目中引入 voxcpm-rs-core。',
+        tabInstall: 'macOS 预编译二进制',
+        tabDaemon: '后台 Daemon 与 WebUI',
+        tabRust: 'Rust Crate 嵌入',
+        copy: '复制',
+        copied: '已复制！',
+        relTag: 'macOS Apple Silicon 发行版',
+        relTitle: '预编译独立可执行文件下载',
+        relDesc: '每个版本 Tag 均构建自包含的 aarch64-apple-darwin 发行压缩包与 SHA-256 校验文件，实时同步自 GitHub Releases。',
+        latestBadge: '最新版本',
+        dlMac: '下载 macOS arm64',
+        dlSha: 'SHA-256 校验',
+        viewNotes: '查看更新日志',
+        relLive: '已实时同步 GitHub Releases API。',
+        relFallback: '当前展示内置快照数据（GitHub API 暂时不可达或触发限流）。',
+        footerCredit: '基于 OpenBMB VoxCPM2 与 Apple Metal 构建',
+        footerRel: '全部发行版',
+      }
+    };
+
+    function formatBytes(bytes) {
+      if (!bytes) return '';
+      const mb = bytes / (1024 * 1024);
+      return mb >= 1 ? `${mb.toFixed(1)} MB` : `${(bytes / 1024).toFixed(1)} KB`;
+    }
+
+    function formatDate(iso) {
+      if (!iso) return '';
+      try {
+        return new Date(iso).toLocaleDateString(currentLang === 'zh' ? 'zh-CN' : 'en-US', {
+          year: 'numeric', month: 'short', day: 'numeric'
+        });
+      } catch (_) { return iso.slice(0, 10); }
+    }
+
+    function getLatestTagAndAsset() {
+      const latest = loadedReleases[0];
+      const tag = latest ? latest.tag_name : 'v0.3.0';
+      const macAsset = latest?.assets?.find(a => a.name.endsWith('.tar.gz')) || {
+        name: `voxcpm-${tag}-aarch64-apple-darwin.tar.gz`,
+        browser_download_url: `https://github.com/${REPO}/releases/download/${tag}/voxcpm-${tag}-aarch64-apple-darwin.tar.gz`,
+        size: 8493466
+      };
+      return { tag, macAsset };
+    }
+
+    function getCodeSnippets() {
+      const { tag, macAsset } = getLatestTagAndAsset();
+      const folder = macAsset.name.replace(/\.tar\.gz$/, '');
+      if (currentLang === 'zh') {
+        return {
+          install: `# 1. 下载最新 macOS Apple Silicon 独立二进制 (${tag})\ncurl -fsSL ${macAsset.browser_download_url} | tar -xz\nsudo mv ${folder}/voxcpm /usr/local/bin/\n\n# 2. 检查 Metal GPU 与 Metal 4 NAX 加速状态\nvoxcpm info\n\n# 3. 首次流式合成并实时播放（自动下载默认 8-bit 模型）\nvoxcpm speak "你好！这是纯 Rust 原生 Apple Metal 语音合成引擎。" --stream --play`,
+          daemon: `# 启动常驻后台守护进程（空闲 30 分钟自动卸载模型，下次请求自动热重载）\nvoxcpm daemon start\nvoxcpm daemon status\n\n# 打开双语 Studio WebUI（文字转语音 + 声音克隆向导）\nopen http://127.0.0.1:8080/\n\n# 之后所有 CLI 调用都会自动复用已加载模型与 PromptCache\nvoxcpm speak "秒级响应，无需每次冷加载权重！" --preset podcast-male -s 1.2 --stream --play`,
+          rust: `use voxcpm_rs_core::{\n    DEFAULT_QUEUE_CAPACITY, InferenceEngine, SynthesisRequest, audio::write_wav_pcm16,\n};\n\n#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n    let handle = InferenceEngine::spawn("8bit", DEFAULT_QUEUE_CAPACITY).await?;\n    let req = SynthesisRequest::builder()\n        .text("你好！这是从 Rust 直接调用的 Zero-MLX 原生 Metal 引擎。")\n        .speed(1.2)\n        .preserve_pitch(true)\n        .build()\n        .with_preset("podcast-male")?;\n\n    let (pcm, stats) = handle.engine().synthesize(req).await?;\n    write_wav_pcm16("output.wav", &pcm, stats.sample_rate)?;\n    handle.shutdown().await;\n    Ok(())\n}`
+        };
+      }
+      return {
+        install: `# 1. Download latest standalone macOS Apple Silicon binary (${tag})\ncurl -fsSL ${macAsset.browser_download_url} | tar -xz\nsudo mv ${folder}/voxcpm /usr/local/bin/\n\n# 2. Verify Apple Metal GPU & Metal 4 NAX status\nvoxcpm info\n\n# 3. Stream 48 kHz speech with real-time playback (auto-caches default 8-bit model)\nvoxcpm speak "Hello from the Zero-MLX native Apple Metal VoxCPM2 engine!" --stream --play`,
+        daemon: `# Start persistent background daemon (auto-unloads weights after 30m idle)\nvoxcpm daemon start\nvoxcpm daemon status\n\n# Open the built-in Studio WebUI & Voice Cloning Wizard\nopen http://127.0.0.1:8080/\n\n# Subsequent CLI calls auto-route to the warm daemon & PromptCache\nvoxcpm speak "Instant warm synthesis at 1.2x natural speed!" --preset podcast-male -s 1.2 --stream --play`,
+        rust: `use voxcpm_rs_core::{\n    DEFAULT_QUEUE_CAPACITY, InferenceEngine, SynthesisRequest, audio::write_wav_pcm16,\n};\n\n#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n    let handle = InferenceEngine::spawn("8bit", DEFAULT_QUEUE_CAPACITY).await?;\n    let req = SynthesisRequest::builder()\n        .text("Hello from voxcpm-rs-core on native Apple Metal!")\n        .speed(1.2)\n        .preserve_pitch(true)\n        .build()\n        .with_preset("podcast-male")?;\n\n    let (pcm, stats) = handle.engine().synthesize(req).await?;\n    write_wav_pcm16("output.wav", &pcm, stats.sample_rate)?;\n    handle.shutdown().await;\n    Ok(())\n}`
+      };
+    }
+
+    function renderCode() {
+      const snippets = getCodeSnippets();
+      document.getElementById('codeDisplay').textContent = snippets[currentTab];
+    }
+
+    function showTab(tab, btn) {
+      currentTab = tab;
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      renderCode();
+    }
+
+    function copyCode() {
+      const text = document.getElementById('codeDisplay').textContent;
+      navigator.clipboard?.writeText(text).then(() => {
+        const btn = document.getElementById('copyBtn');
+        btn.textContent = I18N[currentLang].copied;
+        setTimeout(() => { btn.textContent = I18N[currentLang].copy; }, 1600);
+      });
+    }
+
+    function escapeHtml(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function renderReleases() {
+      const t = I18N[currentLang];
+      const latestMount = document.getElementById('releaseLatestMount');
+      const histMount = document.getElementById('releaseHistoryMount');
+      const heroBtn = document.getElementById('heroDownloadBtn');
+
+      if (!loadedReleases.length) {
+        latestMount.innerHTML = '';
+        histMount.innerHTML = '';
+        return;
+      }
+
+      const latest = loadedReleases[0];
+      const macTar = latest.assets?.find(a => a.name.endsWith('.tar.gz'));
+      const macSha = latest.assets?.find(a => a.name.endsWith('.sha256'));
+      const cleanSummary = (latest.body || '')
+        .replace(/```[\s\S]*?```/g, '')
+        .replace(/^#+\s*/gm, '')
+        .replace(/\*\*/g, '')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .slice(0, 6)
+        .join('\n');
+
+      if (macTar) {
+        heroBtn.href = macTar.browser_download_url;
+        heroBtn.textContent = `${t.dlMac} (${latest.tag_name})`;
+      }
+
+      latestMount.innerHTML = `
+        <div class="release-latest">
+          <div class="release-top">
+            <div class="release-tag-row">
+              <span class="badge-latest">${escapeHtml(t.latestBadge)}</span>
+              <span class="release-ver">${escapeHtml(latest.tag_name)}</span>
+              <span class="release-date">${escapeHtml(formatDate(latest.published_at))}</span>
+            </div>
+            <a class="btn btn-secondary btn-sm" href="${escapeHtml(latest.html_url)}" target="_blank" rel="noopener">${escapeHtml(t.viewNotes)} ↗</a>
+          </div>
+          <div class="release-summary">${escapeHtml(cleanSummary)}</div>
+          <div class="asset-row">
+            ${macTar ? `<a class="btn btn-primary" href="${escapeHtml(macTar.browser_download_url)}">${escapeHtml(t.dlMac)} · ${escapeHtml(formatBytes(macTar.size))}</a>` : ''}
+            ${macSha ? `<a class="btn btn-secondary" href="${escapeHtml(macSha.browser_download_url)}">${escapeHtml(t.dlSha)}</a>` : ''}
+          </div>
+          ${macTar ? `<div class="code-box" style="padding: 14px 16px; font-size: 12.5px;"><pre>curl -fsSL ${escapeHtml(macTar.browser_download_url)} | tar -xz</pre></div>` : ''}
+        </div>
+      `;
+
+      const older = loadedReleases.slice(1);
+      histMount.innerHTML = older.map(rel => {
+        const tar = rel.assets?.find(a => a.name.endsWith('.tar.gz'));
+        const sha = rel.assets?.find(a => a.name.endsWith('.sha256'));
+        return `
+          <div class="release-item">
+            <div class="release-tag-row">
+              <strong>${escapeHtml(rel.tag_name)}</strong>
+              <span class="release-date">${escapeHtml(formatDate(rel.published_at))}</span>
+              <span class="release-date">${escapeHtml(rel.name || '')}</span>
+            </div>
+            <div class="asset-row" style="margin-bottom:0;">
+              ${tar ? `<a class="btn btn-secondary btn-sm" href="${escapeHtml(tar.browser_download_url)}">${escapeHtml(t.dlMac)} (${escapeHtml(formatBytes(tar.size))})</a>` : ''}
+              ${sha ? `<a class="btn btn-secondary btn-sm" href="${escapeHtml(sha.browser_download_url)}">SHA-256</a>` : ''}
+              <a class="btn btn-secondary btn-sm" href="${escapeHtml(rel.html_url)}" target="_blank" rel="noopener">${escapeHtml(t.viewNotes)}</a>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function setLang(lang) {
+      currentLang = lang;
+      localStorage.setItem('voxcpm_pages_lang', lang);
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      document.getElementById('btnEn').classList.toggle('active', lang === 'en');
+      document.getElementById('btnZh').classList.toggle('active', lang === 'zh');
+
+      const dict = I18N[lang];
+      document.querySelectorAll('[data-i18n]').forEach(el => {
+        const key = el.getAttribute('data-i18n');
+        if (dict[key]) el.textContent = dict[key];
+      });
+      document.querySelectorAll('[data-i18n-html]').forEach(el => {
+        const key = el.getAttribute('data-i18n-html');
+        if (dict[key]) el.innerHTML = dict[key];
+      });
+      renderCode();
+      renderReleases();
+    }
+
+    async function loadReleases() {
+      const statusEl = document.getElementById('releaseStatus');
+      try {
+        const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=10`, {
+          headers: { 'Accept': 'application/vnd.github+json' }
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (Array.isArray(data) && data.length > 0) {
+          loadedReleases = data;
+          renderReleases();
+          renderCode();
+          statusEl.textContent = I18N[currentLang].relLive;
+          return;
+        }
+        throw new Error('empty releases');
+      } catch (_) {
+        try {
+          const fallback = await fetch('./releases.json');
+          loadedReleases = await fallback.json();
+        } catch (_) {
+          loadedReleases = [];
+        }
+        renderReleases();
+        renderCode();
+        statusEl.textContent = I18N[currentLang].relFallback;
+      }
+    }
+
+    const saved = localStorage.getItem('voxcpm_pages_lang');
+    const initialLang = saved || ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en');
+    setLang(initialLang);
+    loadReleases();
+  </script>
+</body>
+</html>

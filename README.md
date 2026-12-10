@@ -1,179 +1,198 @@
 # voxcpm-rs
 
-纯 Rust 编写的 **Zero-MLX 原生 Apple Silicon Metal** 版 **VoxCPM2** 语音合成与声音克隆引擎：零 C++/MLX 运行时依赖、零外部 `mlx.metallib` 文件，AOT 编译内嵌 Metal 3 + Metal 4 NAX 着色器库；包含可直接被第三方 Rust 程序引入的核心库（`voxcpm-rs-core`），以及集成了本地命令行、实时播放、双语 Studio WebUI（`/`）、交互式 API 文档页（`/docs`）和流式 HTTP 服务于一体的统一 CLI（`voxcpm`）。
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="https://tyrchen.github.io/voxcpm-rs/">Website & Benchmarks</a> ·
+  <a href="https://github.com/tyrchen/voxcpm-rs/releases">macOS Releases</a>
+</p>
 
-无需 Python 环境、无需外部 CDN，完全离线运行在 Apple Silicon Mac 上，输出 **48 kHz 原生高清人声**，并直接集成 **macOS 原生 Apple `AUNewTimePitch`（与 iMovie / Final Cut Pro 同源）** 实现自然顺滑的变速不变调（Preserve Pitch）。
+A **Zero-MLX, native Apple Silicon Metal** implementation of **VoxCPM2** text-to-speech and voice cloning written in pure Rust.
 
----
+`voxcpm-rs` ships as a **single 22 MB macOS executable** (`8.1 MB` compressed release archive) with AOT-compiled **Metal 3 + Metal 4 NAX** shaders statically embedded (`240 KiB`) — **no Python, no PyTorch, no C++ MLX runtime, and no external `mlx.metallib`**. It delivers **48 kHz studio-grade speech** with **~196–220 ms** streaming time-to-first-audio (TTFA), **~2× real-time throughput** (`RTF 0.48–0.52`), and native macOS **Apple `AUNewTimePitch`** (the same preserve-pitch engine used by iMovie and Final Cut Pro).
 
-## 核心特性
-
-- **统一 safetensors 权重加载**：开箱支持 HuggingFace `mlx-community/VoxCPM2-8bit`（约 3.2 GB，默认推荐）、`4bit`（约 2.3 GB）、`bf16`（约 4.6 GB）以及自定义混合精度模型，自动逐层检测 `scales` / `biases` 动态分发量化或稠密矩阵计算。
-- **5 种语音合成与克隆模式**：
-  1. **Zero-Shot 零样本多语种 TTS**（中 / 英 / 30+ 语种自然混读）
-  2. **Voice Design 自然语言声音设计**（内置 8 组双语预设，支持 `(instruct)text` 风格控制）
-  3. **Quick Reference Clone 快速音色克隆**（5–15 秒音频即可模仿音色，无需逐字稿，可自由调语速与语气）
-  4. **Ultimate Clone 高保真逐字稿续写克隆**（音频 + 精确逐字稿，最高音色与韵律还原度）
-  5. **复用共享语音库**（`~/.voxcpm/voices`，WebUI 录制/上传保存的声音在 CLI 与第三方 Rust 程序中立即可用）
-- **Apple iMovie 同款原生变速保调（`AUNewTimePitch`）**：调用 macOS `AudioToolbox.framework` 原生频峰相位锁定 + 群延迟瞬态保护引擎，支持 `0.5x–2.0x` 变速保调与 `-6..+6` 半音微调；取消保调时切换为 Apple 原生 `AUVarispeed`。
-- **低延迟流式播放**：基于 AudioVAE V2 有状态流式解码，首音延迟（TTFA）低至 **~196 ms**；CLI 使用 `cpal` CoreAudio 实时输出，WebUI 使用 `AudioWorklet` 环形缓冲 + 硬件采样率自适应保护。
-- **双语 WebUI + 内置 `/docs` 文档**：`GET /` 提供面向普通用户的三步式中文/英文语音工作台与声音克隆向导，`GET /docs` 提供交互式 API 文档、在线试调（Try It Live）与 Rust Crate / CLI 代码示例。
+Included out of the box:
+- Reusable Rust library crate (`voxcpm-rs-core`, `#![forbid(unsafe_code)]`)
+- Unified CLI (`voxcpm`) with real-time CoreAudio playback
+- Auto-routing background daemon (`voxcpm daemon`) with idle memory unloading
+- Built-in bilingual Studio WebUI (`/`), interactive API docs (`/docs`), and streaming HTTP server (`voxcpm serve`)
 
 ---
 
-## 设计思路与架构原理
+## Why `voxcpm-rs` vs. Python VoxCPM2?
 
-`voxcpm-rs` 围绕 **Apple Silicon 统一内存（Unified Memory）+ Metal GPU 异步计算图 + 零毛刺流式音频输出** 从零设计，整体推理流水线如下：
+Running the official Python `openbmb/VoxCPM2` on Apple Silicon requires Python 3.10–3.12, multi-gigabyte PyTorch wheels, and `optimize=False` (because `torch.compile` is unsupported on MPS), leaving substantial GPU dispatch overhead and high memory consumption. `voxcpm-rs` eliminates the entire Python/C++ stack and speaks directly to Apple Metal.
+
+| Dimension | `voxcpm-rs` (Rust + Native Metal 3/4 NAX) | Official Python `voxcpm` (PyTorch MPS) | Python `mlx-audio` (`VoxCPM2-8bit`) | Previous `voxcpm-rs` (Rust + `mlx-rs`) |
+| --- | --- | --- | --- | --- |
+| **Runtime Dependencies** | **None** (macOS system frameworks only) | Python 3.10–3.12 + PyTorch + torchaudio + scipy (~4+ GB env) | Python + MLX + C++ runtime + `mlx.metallib` | `mlx-sys` CMake/C++ + external `183–226 MB` `mlx.metallib` |
+| **Distribution Size** | **8.1 MB** `.tar.gz` (**22 MB** binary, embedded `240 KiB` `.metallib`) | Multi-GB virtualenv | Multi-hundred-MB Python/MLX env | ~25 MB binary + external `183–226 MB` `.metallib` |
+| **Cold Model Load** | **~320–540 ms** (direct `pread` into Unified Memory) | Several seconds (Python imports + MPS JIT warmup) | ~1–3 s (Python import + lazy graph) | ~85–140 ms (with external metallib) |
+| **Streaming TTFA** | **~196–220 ms** (zero-shot) / **~460–980 ms** (cold clone) | High (eager Python per-op MPS dispatch, no `torch.compile`) | ~400–800 ms | ~220–400 ms |
+| **Throughput / RTF** *(lower is faster)* | **0.48–0.52** (~2.0× faster than real-time on M5 Pro `8bit`) | Slower than real-time on Apple Silicon MPS (`optimize=False`) | ~1.18 (`~0.85×` real-time on `8bit`, `~0.48×` on `bf16`)\* | ~0.35–0.40 (M5 Pro `8bit`) |
+| **Peak Unified Memory** | **~3.1–3.3 GB** (`VoxCPM2-8bit`) | **6–8+ GB** (BF16 weights + PyTorch allocator) | ~3.5–4.5 GB (`8bit`) | 3.87–5.7 GB (`8bit`) |
+| **Clean Build Time** | **~8–32 s** (pure Rust + `xcrun metal` AOT) | N/A | N/A | ~3m 38s (C++ MLX build) |
+| **Preserve-Pitch Speed** | Built-in **Apple `AUNewTimePitch`** (`0.5x–2.0x`) | None built-in | None built-in | Apple `AUNewTimePitch` |
+| **Built-in WebUI & Daemon** | Studio WebUI + `/docs` + auto-routing daemon + Rust crate | CLI / Python API | CLI / Python API | Studio WebUI + daemon |
+
+*\*Note: Official OpenBMB Python benchmarks achieve `RTF ~0.30` on an NVIDIA RTX 4090 (CUDA + `torch.compile`), while Apple Silicon MPS runs with `optimize=False`. `mlx-community/VoxCPM2-8bit` reports ~0.85× real-time (`RTF ~1.18`) for 8-bit and ~0.48× real-time for BF16 in Python `mlx-audio`. `voxcpm-rs` measurements were recorded locally on an Apple M5 Pro (64 GB) with `mlx-community/VoxCPM2-8bit`.*
+
+---
+
+## Core Features
+
+- **Unified Safetensors Loader**: Out-of-the-box support for `mlx-community/VoxCPM2-8bit` (~3.2 GB, recommended), `4bit` (~2.3 GB), `bf16` (~4.6 GB), and custom mixed-precision checkpoints via direct `pread` into `MTLStorageModeShared` unified memory.
+- **5 Synthesis & Cloning Modes**:
+  1. **Zero-Shot Multilingual TTS** (Chinese, English, and 30+ languages seamlessly mixed)
+  2. **Voice Design** (8 built-in bilingual presets + natural-language `(instruct)text` control)
+  3. **Quick Reference Clone** (5–15 s reference audio without transcript; supports style & speed control)
+  4. **Ultimate Clone** (reference audio + exact transcript continuation for maximum timbre & prosody fidelity)
+  5. **Shared Voice Library** (`~/.voxcpm/voices` shared across WebUI, CLI, daemon, and third-party Rust apps)
+- **Apple Native `AUNewTimePitch`**: Calls macOS `AudioToolbox.framework` with `OfflineRender`, `EnableSpectralCoherence`, and `EnableTransientPreservation` for artifact-free `0.5x–2.0x` time-stretching and `-6..+6` semitone pitch control.
+- **Ultra-Low-Latency Streaming**: Stateful causal AudioVAE V2 decoder (exact `< 1e-4` parity with batch decode) delivering **~196–220 ms** TTFA to CoreAudio (`cpal`), HTTP PCM streams, and browser `AudioWorklet`.
+- **Runtime LoRA Hot-Swap**: Load, validate, and detach OpenBMB VoxCPM2 LoRA checkpoints at runtime without restarting.
+
+---
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    A["输入文本<br/>中/英/混读"] --> B["双语标点分段<br/>+ OpenBMB CJK 分词"]
-    B --> C["MiniCPM-4 主干<br/>(Native Metal 3 / Metal 4 NAX)"]
-    C --> D["LocDiT CFM 扩散<br/>FP32 Euler ODE + CFG-Zero*"]
-    D --> E["AudioVAE V2 有状态流式解码<br/>48 kHz 原生 PCM"]
-    E --> F["Apple AUNewTimePitch<br/>(iMovie 同款 Preserve Pitch)"]
+    A["Input Text<br/>CJK / EN / Mixed"] --> B["Bilingual Chunker<br/>+ OpenBMB Tokenizer"]
+    B --> C["MiniCPM-4 Backbone<br/>(Native Metal 3 / Metal 4 NAX)"]
+    C --> D["LocDiT CFM Diffusion<br/>FP32 Euler ODE + CFG-Zero*"]
+    D --> E["AudioVAE V2 Stateful Decode<br/>48 kHz Native PCM"]
+    E --> F["Apple AUNewTimePitch<br/>(iMovie-grade Preserve Pitch)"]
     F --> G["CoreAudio / HTTP Stream / WAV"]
 ```
 
-### 关键工程做法
+### Engineering Highlights
 
-1. **Zero-MLX 原生 Metal 3 / Metal 4 NAX AOT 引擎**
-   - 独立 [`crates/metal-runtime`](crates/metal-runtime) (`voxcpm-metal-runtime`) 在编译期通过 Xcode `xcrun metal` 将手写 MSL 着色器分别 AOT 编译为通用 Metal 3 与 Apple M5+ Metal 4 NAX（`mpp::tensor_ops::matmul2d`）双 `.metallib` 并以 `include_bytes!` 静态内嵌到二进制中，彻底杜绝外部 `mlx.metallib` 版本错配问题，洁净编译仅约 **8 秒**。
-   - 权重直接通过 `pread` 零拷贝载入 Apple Silicon 统一内存（`MTLStorageModeShared`），原生支持 `mlx-community/VoxCPM2-{8bit,4bit,bf16}` 的 MLX 仿射量化与稠密 BF16/FP32 权重。
-2. **Pinned Metal Actor 线程模型 + 单 CommandBatch 零同步热路径**
-   - `InferenceEngine` 将整个 `VoxCpm2Model` 固定在**唯一一条专用 OS 线程**中，对外通过有界 `tokio::sync::mpsc` 通道暴露完全 `Send + Sync + Clone` 的异步句柄，天然支持高并发 HTTP 请求排队与优雅停机。
-   - 整个 Prefill 与每一步 6.25 Hz 音频 Patch 自回归（`base_lm` + `residual_lm` + `FSQ` + `LocDiT/CFM` + `LocEnc`）各封装为**单次 Metal `CommandBatch`**，配合预分配 `ScratchArena` 零堆分配缓冲池，消除高频 GPU/CPU 同步抖动。
-3. **FP32 CFM Euler ODE 与 CFG-Zero\***
-   - 扩散估计器在 BF16 权重下走 NAX 硬件张量加速运行，而 Euler ODE 积分状态 `current_x` 与 `st_star` 投影缩放全程保持 **FP32**，彻底消除多步迭代的 BF16 量化毛刺；当 `cfg == 1.0` 时自动走单分支快速路径。
-4. **AudioVAE V2 纯 Metal 有状态流式解码 + 静音裁切**
-   - 参考音编码为 16 kHz、生成解码为 48 kHz；基于深度可分离/转置 1D 卷积缓存（causal conv ring state）实现与整段批量解码数值等价（`max_err < 1e-4`）的逐块流式解码，并在段首尾施加 3 ms 余弦淡入淡出。参考音频默认经过能量 VAD 裁切（尾部静音 ≤ 200 ms），防止 Stop Head 拖尾产生噪声。
-5. **Apple 原生 `AUNewTimePitch` 与最小化 FFI 安全隔离**
-   - 变速保调不采用易产生粗糙感或发尖感的手写时域 WSOLA，而是直接封装 macOS 系统自带的 `AudioToolbox.framework` `AUNewTimePitch`（开启 `OfflineRender` 最高音质、`EnableSpectralCoherence` 频峰相位锁定、`EnableTransientPreservation` 瞬态保护）。
-   - 所有 `unsafe` Metal / AudioToolbox FFI 严格隔离在 [`voxcpm-metal-runtime`](crates/metal-runtime) 与 [`voxcpm-au-timepitch`](crates/au-timepitch) 两个薄底层 crate 中，让 `voxcpm-rs-core` 和 `voxcpm-cli` 全程保持 **`#![forbid(unsafe_code)]`**。
+1. **Zero-MLX Dual-AOT Metal 3 / Metal 4 NAX Runtime (`voxcpm-metal-runtime`)**
+   - `build.rs` compiles hand-written MSL shaders at build time via `xcrun metal` into both portable **Metal 3.1/3.2** (M1–M4, macOS 14.4+) and **Metal 4 NAX** (`mpp::tensor_ops::matmul2d` with edge-padded 32×32×32 tiles for M5+ / macOS 26), statically embedded via `include_bytes!`.
+   - Eliminates external `.metallib` mismatch bugs completely.
+2. **Single-`CommandBatch` Hot Path + Zero-Allocation `ScratchArena`**
+   - Entire prefill and every 6.25 Hz autoregressive patch (`LocDiT/CFM` + `stop_head` + `LocEnc` + `base_lm` + `FSQ` + `residual_lm`) execute inside a **single Metal `CommandBatch`** backed by a bump-reset `ScratchArena`, avoiding GPU/CPU sync stalls.
+3. **Strict Safety Boundary (`#![forbid(unsafe_code)]`)**
+   - All `unsafe` Metal and AudioToolbox FFI lives strictly inside two small audited crates (`voxcpm-metal-runtime` and `voxcpm-au-timepitch`), keeping `voxcpm-rs-core` and `voxcpm-cli` **100% safe Rust**.
+4. **Pinned Metal Actor Thread Model**
+   - `InferenceEngine` isolates `VoxCpm2Model` on one dedicated OS thread with bounded `tokio::sync::mpsc` backpressure, graceful shutdown, and optional idle weight unloading (`--idle-timeout 30m`).
 
-### Workspace 模块划分
+### Workspace Crates
 
-| Crate | 类型 | 职责 |
+| Crate | Type | Responsibility |
 | --- | --- | --- |
-| [`crates/metal-runtime`](crates/metal-runtime) (`voxcpm-metal-runtime`) | Library (Metal) | 原生 Apple Metal 3 / Metal 4 NAX AOT 运行时、统一内存 `ScratchArena`、直接 `pread` safetensors 加载器与全部计算内核 |
-| [`crates/core`](crates/core) (`voxcpm-rs-core`) | Library | 纯安全 Rust 的 VoxCPM2 模型编排、AudioVAE V2、Tokenizer、分段器、内置预设、共享 `VoiceStore`、`InferenceEngine` Actor（`#![forbid(unsafe_code)]`） |
-| [`crates/au-timepitch`](crates/au-timepitch) (`voxcpm-au-timepitch`) | Library (FFI) | macOS `AudioToolbox` `AUNewTimePitch` & `AUVarispeed` 的 RAII 安全流式封装 |
-| [`apps/cli`](apps/cli) (`voxcpm-cli` → `voxcpm`) | Binary | 统一命令行工具（`speak` / `daemon` / `voice` / `presets` / `download` / `info`，支持自动路由到常驻后台服务）+ 内嵌 Studio WebUI 与流式 HTTP API（`voxcpm serve`） |
+| [`crates/metal-runtime`](crates/metal-runtime) (`voxcpm-metal-runtime`) | Library | Native Apple Metal 3 / Metal 4 NAX AOT runtime, unified-memory `ScratchArena`, direct-`pread` safetensors loader, and compute kernels |
+| [`crates/core`](crates/core) (`voxcpm-rs-core`) | Library | 100% safe Rust VoxCPM2 orchestration, AudioVAE V2, tokenizer, chunker, presets, `VoiceStore`, `InferenceEngine` actor (`#![forbid(unsafe_code)]`) |
+| [`crates/au-timepitch`](crates/au-timepitch) (`voxcpm-au-timepitch`) | Library | Safe RAII wrapper over macOS `AudioToolbox` `AUNewTimePitch` & `AUVarispeed` |
+| [`apps/cli`](apps/cli) (`voxcpm-cli` → `voxcpm`) | Binary | Unified CLI (`speak`, `daemon`, `voice`, `presets`, `download`, `info`) + embedded Studio WebUI & HTTP streaming server (`voxcpm serve`) |
 
 ---
 
-## 实测性能（Apple M5 Pro 64 GB，`VoxCPM2-8bit`，Zero-MLX Metal 4 NAX）
+## Measured Benchmarks (Apple M5 Pro 64 GB, `VoxCPM2-8bit`)
 
-| 场景 | 首音延迟 (TTFA) | RTF (`耗时 / 音频时长`，`< 1.0` 快于实时) | 峰值 Metal 内存 | 外部运行时依赖 |
+| Scenario | Model Load | TTFA | RTF *(elapsed / audio, `< 1.0` faster than real-time)* | Peak Metal Memory |
 | --- | ---: | ---: | ---: | ---: |
-| 批量合成（1.0x） | — | **~0.50**（~2.0× 实时） | **3.07 GB** | **无**（零 `mlx.metallib`） |
-| 流式合成（1.0x，chunk=2） | **~196 ms** | **~0.50**（~2.0× 实时） | **3.07 GB** | **无**（零 `mlx.metallib`） |
+| Batch synthesis (zero-shot, 1.0x) | ~320–530 ms | — | **0.48–0.52** (~2.0× real-time) | **3.29 GB** |
+| Streaming synthesis (zero-shot, 1.0x, chunk=2) | ~320 ms | **196–221 ms** | **0.50–0.52** (~2.0× real-time) | **3.30 GB** |
+| Ultimate Clone (`tyr_studio_podcast`, warm cache, batch) | cached | — | **0.618** | **3.31 GB** |
+| Ultimate Clone (`tyr_studio_podcast`, cold encode, stream) | cached | **~980 ms** | **0.707** | **3.31 GB** |
 
 ---
 
-## 快速开始
+## Quick Start
 
-> **运行要求**：Apple Silicon Mac（M1/M2/M3/M4/M5），macOS，Rust 2024 edition（见 [`rust-toolchain.toml`](rust-toolchain.toml)）。首次运行会自动从 HuggingFace Hub 下载并缓存默认模型 `mlx-community/VoxCPM2-8bit`（约 3.2 GB）。
+> **Requirements**: Apple Silicon Mac (M1 / M2 / M3 / M4 / M5), macOS 14.4+. On first run, `voxcpm` automatically downloads and caches `mlx-community/VoxCPM2-8bit` (~3.2 GB) from HuggingFace Hub.
 
-### 方式一：安装统一 CLI 并启动后台 Daemon 或前台 WebUI
+### Option 1: Download Prebuilt macOS Apple Silicon Binary (Recommended)
 
-只需安装 **一个** 二进制 `voxcpm`：
+Grab the latest standalone binary from [GitHub Releases](https://github.com/tyrchen/voxcpm-rs/releases) or browse the [Release Showcase](https://tyrchen.github.io/voxcpm-rs/#releases):
 
 ```bash
-# 从 crates.io 安装（或本地 cargo install --path apps/cli）
+# Download and install the latest v0.3.0 macOS Apple Silicon binary (8.1 MB archive)
+curl -fsSL https://github.com/tyrchen/voxcpm-rs/releases/download/v0.3.0/voxcpm-v0.3.0-aarch64-apple-darwin.tar.gz | tar -xz
+sudo mv voxcpm-v0.3.0-aarch64-apple-darwin/voxcpm /usr/local/bin/
+
+# Verify Metal GPU & NAX status
+voxcpm info
+```
+
+### Option 2: Install via Cargo
+
+```bash
+# From crates.io (or locally: cargo install --path apps/cli --locked)
 cargo install voxcpm-cli
-
-# 推荐：启动后台常驻守护进程（默认空闲 30 分钟自动卸载模型权重释放内存，服务保持在线，下次请求自动热重加载）
-voxcpm daemon start                      # 等价于 --model 8bit --idle-timeout 30m
-voxcpm daemon status                     # 查看 PID、模型驻留状态、空闲卸载倒计时、请求计数
-voxcpm daemon logs -f                    # 实时查看后台日志 (~/.voxcpm/daemon.log)
-voxcpm daemon restart -m 4bit            # 切换模型并重启
-voxcpm daemon stop                       # 优雅停机（支持 --force）
-
-# 或者前台运行内置 Studio WebUI + 交互式文档 + HTTP 流式服务（默认 http://127.0.0.1:8080）
-voxcpm serve                             # 前台模式默认常驻不卸载，也支持 --idle-timeout 30m
-# 本地源码开发可直接运行：make serve 或 make daemon-start
 ```
 
-启动后浏览器访问：
-- **语音工作台 & 声音克隆向导**：`http://127.0.0.1:8080/`
-- **交互式 HTTP API / Rust Crate / CLI 文档与在线试调**：`http://127.0.0.1:8080/docs`
-
-> **CLI 自动路由**：运行 `voxcpm speak` 时会自动探测本地已启动的 `voxcpm daemon` 或 `voxcpm serve`（通过 `~/.voxcpm/daemon.json` 与 `/health`），热复用模型与 `PromptCache`，无需每次冷加载权重；若未启动则自动退回单次本地直跑。也可通过 `--server http://host:8080`（或 `VOXCPM_SERVER`）强制指向指定/远程服务，或用 `--local` 强制本地直跑。
-
-### 方式二：本地 CLI（`voxcpm`）
+### Start the Background Daemon or Studio WebUI
 
 ```bash
-# 预下载 8-bit 模型（可选，不执行也会在首次 speak 时自动下载）
-make download-8bit
+# Recommended: persistent background daemon (auto-unloads weights after 30m idle; reloads on demand)
+voxcpm daemon start                      # equivalent to --model 8bit --idle-timeout 30m
+voxcpm daemon status                     # inspect PID, Metal residency, idle timer, requests
+voxcpm daemon logs -f                    # tail ~/.voxcpm/daemon.log
+voxcpm daemon restart -m 4bit            # switch quantization and restart
+voxcpm daemon stop                       # graceful shutdown
 
-# 1. 零样本中英混读 + 实时播放
-cargo run --release --bin voxcpm -- speak \
-  "你好！这是纯 Rust + 原生 Apple Metal 运行的 VoxCPM2 本地语音合成。" \
-  --play -o out.wav
-
-# 2. 使用内置声音预设 + 1.2 倍速保调（默认开启 Apple AUNewTimePitch）
-cargo run --release --bin voxcpm -- presets
-cargo run --release --bin voxcpm -- speak \
-  "欢迎收听本期技术播客，1.2 倍速依然自然清晰。" \
-  --preset podcast-male -s 1.2 --stream --play
-
-# 3. 克隆并保存专属声音（与 WebUI 共用 ~/.voxcpm/voices）
-cargo run --release --bin voxcpm -- voice save tyr \
-  --prompt-audio sample.wav \
-  --prompt-text "今天天气真不错，我正在录制一段清晰自然的声音样本。" \
-  --description "Tyr"
-cargo run --release --bin voxcpm -- voice list
-cargo run --release --bin voxcpm -- speak "用我自己的声音朗读！" --voice tyr -s 1.2 --play
-
-# 4. 一次性快速克隆（无需保存、无需逐字稿）
-cargo run --release --bin voxcpm -- speak "快速音色克隆测试。" --ref-audio sample.wav -o cloned.wav
-
-# 5. 从文件或标准输入读取长文本
-cargo run --release --bin voxcpm -- speak --file article.txt --voice tyr -s 1.2 -o article.wav
+# Or run Studio WebUI + interactive docs + HTTP API in the foreground (http://127.0.0.1:8080)
+voxcpm serve
 ```
 
-> 安装到全局 PATH 后可直接敲 `voxcpm ...`（同时包含 `voxcpm serve`）：
-> ```bash
-> cargo install --path apps/cli
-> ```
+Open in your browser:
+- **Studio WebUI & Voice Cloning Wizard**: `http://127.0.0.1:8080/`
+- **Interactive API / Rust SDK / CLI Docs**: `http://127.0.0.1:8080/docs`
 
-### 方式三：第三方 Rust 项目引入 `voxcpm-rs-core`
+### CLI Usage
 
-在你的 `Cargo.toml` 中添加依赖（发布到 crates.io 后可直接写版本号；本地开发可用 `path` 或 `git`）：
+```bash
+# 1. Zero-shot bilingual TTS with real-time playback (auto-routes to running daemon if active)
+voxcpm speak "Hello! Running VoxCPM2 locally on native Apple Metal in pure Rust." --stream --play -o out.wav
+
+# 2. Built-in voice preset + 1.2x Apple AUNewTimePitch preserve-pitch
+voxcpm presets
+voxcpm speak "Welcome to today's tech podcast at 1.2x natural speed." --preset podcast-male -s 1.2 --stream --play
+
+# 3. Clone & save a voice into ~/.voxcpm/voices (shared with WebUI & Rust apps)
+voxcpm voice save tyr \
+  --prompt-audio sample.wav \
+  --prompt-text "Exact transcript of your sample audio." \
+  --description "Tyr"
+voxcpm speak "Speaking in my own cloned voice!" --voice tyr -s 1.2 --stream --play
+
+# 4. One-shot quick reference clone (no transcript required)
+voxcpm speak "Quick voice cloning test." --ref-audio sample.wav -o cloned.wav
+```
+
+### Rust Library (`voxcpm-rs-core`)
+
+Add to `Cargo.toml`:
 
 ```toml
 [dependencies]
-voxcpm-rs-core = "0.1"
+voxcpm-rs-core = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
-#### 示例 1：批量合成 + 预设 + 1.2x Apple 原生保调
-
-完整可运行代码见 [`crates/core/examples/basic_tts.rs`](crates/core/examples/basic_tts.rs)：
-
 ```rust
 use voxcpm_rs_core::{
-    DEFAULT_QUEUE_CAPACITY, InferenceEngine, SynthesisRequest,
-    audio::write_wav_pcm16,
+    DEFAULT_QUEUE_CAPACITY, InferenceEngine, SynthesisRequest, audio::write_wav_pcm16,
 };
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 1. 启动独占 Metal 线程的推理引擎（支持 "8bit" / "4bit" / "bf16" / 本地路径 / HF repo）
+    // 1. Spawn the pinned native Metal worker thread ("8bit" | "4bit" | "bf16" | local path | HF repo)
     let handle = InferenceEngine::spawn("8bit", DEFAULT_QUEUE_CAPACITY).await?;
-    let engine = handle.engine(); // 可自由 Clone 分发给多个异步任务
+    let engine = handle.engine(); // Send + Sync + Clone
 
-    // 2. 构造请求（内置预设 + 1.2x Apple AUNewTimePitch 保调）
+    // 2. Build a request with a built-in preset and 1.2x Apple AUNewTimePitch preserve-pitch
     let req = SynthesisRequest::builder()
-        .text("你好！这是从第三方 Rust 程序直接调用的 VoxCPM2 原生 Metal 引擎。")
+        .text("Hello from the Zero-MLX native Apple Metal VoxCPM2 engine!")
         .speed(1.2)
         .preserve_pitch(true)
         .seed(42)
         .build()
         .with_preset("podcast-male")?;
 
-    // 3. 合成 48 kHz mono f32 PCM 并写为 WAV
+    // 3. Synthesize 48 kHz mono PCM and save as WAV
     let (pcm, stats) = engine.synthesize(req).await?;
     write_wav_pcm16("output.wav", &pcm, stats.sample_rate)?;
 
@@ -182,119 +201,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-#### 示例 2：低延迟流式合成 + 复用克隆声音库
-
-完整可运行代码见 [`crates/core/examples/streaming_and_clone.rs`](crates/core/examples/streaming_and_clone.rs)：
-
-```rust
-use voxcpm_rs_core::{
-    DEFAULT_QUEUE_CAPACITY, InferenceEngine, StreamEvent,
-    SynthesisRequest, VoiceName, VoiceStore,
-};
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let handle = InferenceEngine::spawn("8bit", DEFAULT_QUEUE_CAPACITY).await?;
-    let engine = handle.engine();
-
-    // 直接复用 WebUI 或 CLI 保存的克隆声音（~/.voxcpm/voices）
-    let store = VoiceStore::open(VoiceStore::default_dir())?;
-    let voice = VoiceName::parse("tyr")?;
-
-    let req = SynthesisRequest::builder()
-        .text("低延迟流式合成，实时收到 48 kHz PCM 音频块。")
-        .speed(1.2)
-        .build()
-        .with_saved_voice(&store, &voice)?;
-
-    let mut rx = engine.synthesize_stream(req, 16).await?;
-    while let Some(event) = rx.recv().await {
-        match event {
-            StreamEvent::Chunk(chunk) => {
-                // chunk.samples: Vec<f32> (48 kHz mono)，可直接送往播放设备、WebRTC 或 HTTP 流
-                eprintln!("chunk #{}: {} samples", chunk.chunk_index, chunk.samples.len());
-            }
-            StreamEvent::Done(stats) => {
-                eprintln!("done: {:.2}s, RTF={:.3}", stats.audio_duration_secs, stats.rtf);
-            }
-            StreamEvent::Error(e) => return Err(e.into()),
-        }
-    }
-
-    handle.shutdown().await;
-    Ok(())
-}
-```
-
-#### 示例 3：一次性从文件或内存 WAV 克隆（不落盘）
-
-```rust
-use voxcpm_rs_core::{SynthesisRequest, VoicePrompt};
-
-// 从本地参考 WAV 快速克隆（自动开启 200ms VAD 静音裁切）
-let prompt = VoicePrompt::from_ref_wav("reference.wav", true)?;
-// 或高保真逐字稿续写克隆：
-// let prompt = VoicePrompt::from_continuation_wav("prompt.wav", "原音频逐字稿。", true)?;
-
-let req = SynthesisRequest::builder()
-    .text("你好，这是直接传入参考音频进行的克隆合成。")
-    .voice_prompt(prompt)
-    .speed(1.2)
-    .build();
-```
+See full runnable examples in [`crates/core/examples/basic_tts.rs`](crates/core/examples/basic_tts.rs) and [`crates/core/examples/streaming_and_clone.rs`](crates/core/examples/streaming_and_clone.rs).
 
 ---
 
-## HTTP API 速查
+## HTTP API Reference
 
-| 方法 | 路径 | 说明 |
+| Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/` | 双语 Studio WebUI（文字转语音 + 三步声音克隆向导） |
-| `GET` | `/docs` | 双语交互式 API / Rust Crate / CLI 文档 + 在线试调 |
-| `GET` | `/health` | 当前模型、采样率（`48000`）、版本、语音库路径 |
-| `GET` | `/v1/presets` | 全部内置双语声音设计预设 |
-| `POST` | `/v1/chunk-preview` | 预览长文本中英标点自动分段结果 |
-| `GET` / `POST` | `/v1/voices` | 列出或保存克隆声音到 `~/.voxcpm/voices` |
-| `GET` / `DELETE` | `/v1/voices/{name}` | 查看或删除指定克隆声音 |
-| `GET` | `/v1/voices/{name}/audio/{ref\|prompt}` | 试听/下载已保存声音的参考音频 |
-| `POST` | `/v1/tts` | 返回完整 48 kHz mono 16-bit WAV（响应头附带 `X-VoxCPM-RTF` / `TTFA` / 显存） |
-| `POST` | `/v1/tts/stream` | 流式返回 `audio/pcm; rate=48000; channels=1; format=s16le` |
+| `GET` | `/` | Bilingual Studio WebUI (TTS + 3-step Voice Cloning Wizard) |
+| `GET` | `/docs` | Interactive API / Rust Crate / CLI docs + Try It Live |
+| `GET` | `/health` | Active model, sample rate (`48000`), residency state, voice store path |
+| `GET` | `/v1/presets` | Built-in bilingual Voice Design presets |
+| `POST` | `/v1/chunk-preview` | Preview bilingual punctuation-aware text chunking |
+| `GET` / `POST` | `/v1/voices` | List or save cloned voices in `~/.voxcpm/voices` |
+| `GET` / `DELETE` | `/v1/voices/{name}` | Inspect or delete a saved voice profile |
+| `GET` | `/v1/voices/{name}/audio/{ref\|prompt}` | Stream/download saved reference or prompt WAV |
+| `POST` | `/v1/tts` | Batch 48 kHz 16-bit WAV (includes `X-VoxCPM-RTF`, `TTFA`, peak memory headers) |
+| `POST` | `/v1/tts/stream` | Low-latency PCM stream (`audio/pcm; rate=48000; channels=1; format=s16le`) |
 
 ---
 
-## 共享语音库目录结构
-
-所有通过 WebUI、CLI 或 `VoiceStore` 保存的克隆声音默认存放在 `~/.voxcpm/voices/<voice_id>/`：
-
-```text
-~/.voxcpm/voices/
-└── tyr/
-    ├── profile.json   # 名称、描述、逐字稿、VAD 开关、时长等元数据
-    ├── ref.wav        # 快速克隆参考音频（可选）
-    └── prompt.wav     # 高保真逐字稿克隆音频（可选）
-```
-
----
-
-## 开发与质量检查
+## Development & Release Automation
 
 ```bash
-make build-release  # 构建全工作区 release 二进制
-make serve          # 前台启动 WebUI + HTTP 服务 (http://127.0.0.1:8080)
-make daemon-start   # 后台启动常驻 daemon（默认空闲 30m 自动卸载模型，下次请求自动重载）
-make daemon-status  # 查看 daemon 运行状态与模型驻留/卸载倒计时
-make daemon-logs    # 跟踪查看 daemon 日志
-make daemon-stop    # 优雅停止 daemon
-make fmt            # cargo +nightly fmt
-make lint           # fmt check + clippy -D warnings
-make test           # nextest + doc tests
-make audit          # cargo audit + cargo deny check
-make ci             # lint + test + audit
+make build-release    # Build workspace release binaries
+make lint             # cargo +nightly fmt --check + clippy -D warnings
+make test             # cargo nextest + doc tests
+make audit            # cargo audit + cargo deny check
+make ci               # lint + test + audit
+make package-macos    # Build & package dist/voxcpm-v<ver>-aarch64-apple-darwin.tar.gz + .sha256
+make publish-release  # Package macOS release, update CHANGELOG/releases.json, tag & publish GitHub Release
 ```
 
-## 发布到 crates.io（拓扑顺序）
-
-本工作区按依赖顺序发布以下 4 个 crate（Rust 1.90+ 可直接一条 `cargo publish --workspace` 自动按拓扑顺序发布）：
+## Publishing to crates.io (Topological Order)
 
 ```bash
 cargo publish -p voxcpm-metal-runtime
@@ -305,4 +245,4 @@ cargo publish -p voxcpm-cli
 
 ## License
 
-MIT — 详见 [LICENSE.md](LICENSE.md)。
+MIT — see [LICENSE.md](LICENSE.md).
