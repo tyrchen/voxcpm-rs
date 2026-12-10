@@ -57,18 +57,18 @@
 
 ### 系统总架构
 
-[![voxcpm-rs 系统总架构](docs/diagrams/architecture.svg)](https://inkloom.app/d/tyr-chen/voxcpm-rs-architecture)
+![voxcpm-rs 系统总架构](docs/diagrams/architecture.svg)
 
 <p align="center">
-  <em>在 <a href="https://inkloom.app/d/tyr-chen/voxcpm-rs-architecture">InkLoom</a> 交互浏览 · 源文件：<a href="docs/diagrams/architecture.excalidraw">Excalidraw</a> · <a href="docs/diagrams/architecture.dsl.yaml">DSL</a></em>
+  <em>可编辑源文件：<a href="docs/diagrams/architecture.excalidraw">architecture.excalidraw</a></em>
 </p>
 
 ### 6.25 Hz 推理循环与原生 Metal 内存布局
 
-[![VoxCPM2 6.25 Hz 推理循环与原生 Metal 内存布局](docs/diagrams/inference-memory.svg)](https://inkloom.app/d/tyr-chen/voxcpm-rs-inference-memory)
+![VoxCPM2 6.25 Hz 推理循环与原生 Metal 内存布局](docs/diagrams/inference-memory.svg)
 
 <p align="center">
-  <em>在 <a href="https://inkloom.app/d/tyr-chen/voxcpm-rs-inference-memory">InkLoom</a> 交互浏览 · 源文件：<a href="docs/diagrams/inference-memory.excalidraw">Excalidraw</a> · <a href="docs/diagrams/inference-memory.dsl.yaml">DSL</a></em>
+  <em>可编辑源文件：<a href="docs/diagrams/inference-memory.excalidraw">inference-memory.excalidraw</a></em>
 </p>
 
 ### 关键工程实践

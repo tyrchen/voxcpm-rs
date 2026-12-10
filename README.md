@@ -57,18 +57,18 @@ Running the official Python `openbmb/VoxCPM2` on Apple Silicon requires Python 3
 
 ### System Architecture
 
-[![voxcpm-rs System Architecture](docs/diagrams/architecture.svg)](https://inkloom.app/d/tyr-chen/voxcpm-rs-architecture)
+![voxcpm-rs System Architecture](docs/diagrams/architecture.svg)
 
 <p align="center">
-  <em>Interactive view on <a href="https://inkloom.app/d/tyr-chen/voxcpm-rs-architecture">InkLoom</a> · Source: <a href="docs/diagrams/architecture.excalidraw">Excalidraw</a> · <a href="docs/diagrams/architecture.dsl.yaml">DSL</a></em>
+  <em>Editable source: <a href="docs/diagrams/architecture.excalidraw">architecture.excalidraw</a></em>
 </p>
 
 ### 6.25 Hz Inference Loop & Native Metal Memory Layout
 
-[![VoxCPM2 6.25 Hz Inference Loop & Native Metal Memory](docs/diagrams/inference-memory.svg)](https://inkloom.app/d/tyr-chen/voxcpm-rs-inference-memory)
+![VoxCPM2 6.25 Hz Inference Loop & Native Metal Memory](docs/diagrams/inference-memory.svg)
 
 <p align="center">
-  <em>Interactive view on <a href="https://inkloom.app/d/tyr-chen/voxcpm-rs-inference-memory">InkLoom</a> · Source: <a href="docs/diagrams/inference-memory.excalidraw">Excalidraw</a> · <a href="docs/diagrams/inference-memory.dsl.yaml">DSL</a></em>
+  <em>Editable source: <a href="docs/diagrams/inference-memory.excalidraw">inference-memory.excalidraw</a></em>
 </p>
 
 ### Engineering Highlights
