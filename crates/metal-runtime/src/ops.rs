@@ -191,7 +191,7 @@ impl MetalOps {
                     batch.set_bytes(5, &k_u);
                     batch.set_bytes(6, &n_u);
                     batch.set_bytes(7, &has_bias);
-                    batch.dispatch_threads((n, m, 1), (16, 16, 1));
+                    batch.dispatch_threadgroups((n.div_ceil(32), m.div_ceil(32), 1), (128, 1, 1));
                 }
             }
             LinearWeight::AffineQuantized {
@@ -272,7 +272,7 @@ impl MetalOps {
                     batch.set_bytes(8, &n_u);
                     batch.set_bytes(9, &gs_u);
                     batch.set_bytes(10, &has_bias);
-                    batch.dispatch_threads((n, m, 1), (16, 16, 1));
+                    batch.dispatch_threadgroups((n.div_ceil(32), m.div_ceil(32), 1), (128, 1, 1));
                 }
             }
         }
@@ -397,7 +397,7 @@ impl MetalOps {
             batch.set_bytes(5, &k_u);
             batch.set_bytes(6, &n_u);
             batch.set_bytes(7, &has_bias);
-            batch.dispatch_threads((n, m, 1), (16, 16, 1));
+            batch.dispatch_threadgroups((n.div_ceil(32), m.div_ceil(32), 1), (128, 1, 1));
         }
         Ok(())
     }
@@ -1433,31 +1433,35 @@ mod tests {
 
     #[test]
     fn test_should_match_cpu_for_bf16_gemv_gemm_and_nax() {
-        let ctx_default = Arc::new(MetalContext::new().expect("default metal ctx"));
-        let ops_default = MetalOps::new(ctx_default).expect("default ops");
-        run_dense_gemm_test(&ops_default, 1, 128, 64);
-        run_dense_gemm_test(&ops_default, 4, 128, 64);
-        run_dense_gemm_test(&ops_default, 37, 128, 70);
-
-        // Also explicitly verify the portable Metal 3 path.
-        let ctx_m3 = Arc::new(MetalContext::new_metal3().expect("metal3 ctx"));
-        let ops_m3 = MetalOps::new(ctx_m3).expect("metal3 ops");
-        run_dense_gemm_test(&ops_m3, 1, 128, 64);
-        run_dense_gemm_test(&ops_m3, 37, 128, 70);
+        let contexts = [
+            MetalContext::new().expect("default metal ctx"),
+            MetalContext::new_metal3().expect("metal3 ctx"),
+            MetalContext::new_metal2().expect("metal2 ctx"),
+        ];
+        for ctx in contexts {
+            let ops = MetalOps::new(Arc::new(ctx)).expect("ops");
+            run_dense_gemm_test(&ops, 1, 128, 64);
+            run_dense_gemm_test(&ops, 2, 128, 64);
+            run_dense_gemm_test(&ops, 4, 128, 64);
+            run_dense_gemm_test(&ops, 37, 128, 70);
+            // Odd non-multiple-of-32 K dimension verifies scalar edge fallback in tiled GEMM.
+            run_dense_gemm_test(&ops, 19, 45, 37);
+        }
     }
 
     #[test]
     fn test_should_match_cpu_for_affine_q8_and_q4_across_m_regimes() {
-        for use_m3 in [false, true] {
-            let ctx = Arc::new(if use_m3 {
-                MetalContext::new_metal3().expect("m3")
-            } else {
-                MetalContext::new().expect("default")
-            });
+        let contexts = [
+            ("default", MetalContext::new().expect("default")),
+            ("metal3", MetalContext::new_metal3().expect("m3")),
+            ("metal2", MetalContext::new_metal2().expect("m2")),
+        ];
+        for (label, raw_ctx) in contexts {
+            let ctx = Arc::new(raw_ctx);
             let ops = MetalOps::new(ctx.clone()).expect("ops");
 
             for (bits, group_size) in [(8usize, 64usize), (4usize, 64usize), (8usize, 32usize)] {
-                for m in [1usize, 5, 36] {
+                for m in [1usize, 2, 5, 36] {
                     let k = 128;
                     let n = 40;
                     let n_groups = k / group_size;
@@ -1522,7 +1526,7 @@ mod tests {
                     }
                     assert!(
                         max_rel_err < 0.015,
-                        "affine {bits}b gs={group_size} M={m} m3={use_m3} \
+                        "affine {bits}b gs={group_size} M={m} tier={label} \
                          max_rel_err={max_rel_err}"
                     );
                 }
@@ -1532,129 +1536,135 @@ mod tests {
 
     #[test]
     fn test_should_match_cpu_for_rmsnorm_swiglu_fsq_and_rope_sdpa() {
-        let ctx = Arc::new(MetalContext::new().expect("ctx"));
-        let ops = MetalOps::new(ctx.clone()).expect("ops");
+        for raw_ctx in [
+            MetalContext::new().expect("default ctx"),
+            MetalContext::new_metal2().expect("metal2 ctx"),
+        ] {
+            let ctx = Arc::new(raw_ctx);
+            let ops = MetalOps::new(ctx.clone()).expect("ops");
 
-        // 1. RMSNorm + FSQ
-        let rows = 3;
-        let d = 64;
-        let x_b = to_bf16(&det_vec(rows * d, 1.5, 21));
-        let w_b = to_bf16(&det_vec(d, 1.0, 22));
-        let x_buf = ctx.buffer_from_slice(&x_b).expect("x");
-        let w_buf = ctx.buffer_from_slice(&w_b).expect("w");
-        let y_buf = ctx.alloc_buffer(rows * d * 2).expect("y");
-        let fsq_buf = ctx.alloc_buffer(rows * d * 2).expect("fsq");
+            // 1. RMSNorm + FSQ
+            let rows = 3;
+            let d = 64;
+            let x_b = to_bf16(&det_vec(rows * d, 1.5, 21));
+            let w_b = to_bf16(&det_vec(d, 1.0, 22));
+            let x_buf = ctx.buffer_from_slice(&x_b).expect("x");
+            let w_buf = ctx.buffer_from_slice(&w_b).expect("w");
+            let y_buf = ctx.alloc_buffer(rows * d * 2).expect("y");
+            let fsq_buf = ctx.alloc_buffer(rows * d * 2).expect("fsq");
 
-        let batch = ctx.begin_batch().expect("batch");
-        ops.rmsnorm_bf16(
-            &batch,
-            x_buf.as_slice(),
-            &w_buf,
-            y_buf.as_slice(),
-            rows,
-            d,
-            1e-5,
-        )
-        .expect("rmsnorm");
-        ops.fsq_tanh_round_bf16(&batch, y_buf.as_slice(), fsq_buf.as_slice(), 9.0, rows * d)
-            .expect("fsq");
-        batch.commit_and_wait().expect("commit");
+            let batch = ctx.begin_batch().expect("batch");
+            ops.rmsnorm_bf16(
+                &batch,
+                x_buf.as_slice(),
+                &w_buf,
+                y_buf.as_slice(),
+                rows,
+                d,
+                1e-5,
+            )
+            .expect("rmsnorm");
+            ops.fsq_tanh_round_bf16(&batch, y_buf.as_slice(), fsq_buf.as_slice(), 9.0, rows * d)
+                .expect("fsq");
+            batch.commit_and_wait().expect("commit");
 
-        let got_rms = y_buf.read_vec::<bf16>(0, rows * d).expect("read rms");
-        let got_fsq = fsq_buf.read_vec::<bf16>(0, rows * d).expect("read fsq");
-        for r in 0..rows {
-            let sum_sq: f32 = (0..d)
-                .map(|c| {
-                    let v = x_b[r * d + c].to_f32();
-                    v * v
-                })
-                .sum();
-            let inv = 1.0 / (sum_sq / (d as f32) + 1e-5).sqrt();
-            for c in 0..d {
-                let expected = x_b[r * d + c].to_f32() * inv * w_b[c].to_f32();
-                assert!((got_rms[r * d + c].to_f32() - expected).abs() < 0.03);
-                let exp_fsq = (got_rms[r * d + c].to_f32().tanh() * 9.0).round_ties_even() / 9.0;
-                assert!((got_fsq[r * d + c].to_f32() - exp_fsq).abs() < 0.02);
-            }
-        }
-
-        // 2. Causal GQA SDPA (prefill 4 tokens + 1 decode step)
-        let h_q = 4;
-        let h_kv = 2;
-        let hd = 64;
-        let max_seq = 16;
-        let l = 4;
-        let q_b = to_bf16(&det_vec(l * h_q * hd, 0.4, 30));
-        let k_b = to_bf16(&det_vec(l * h_kv * hd, 0.4, 31));
-        let v_b = to_bf16(&det_vec(l * h_kv * hd, 0.4, 32));
-        let q_buf = ctx.buffer_from_slice(&q_b).expect("q");
-        let k_buf = ctx.buffer_from_slice(&k_b).expect("k");
-        let v_buf = ctx.buffer_from_slice(&v_b).expect("v");
-        let k_cache = ctx.alloc_buffer(max_seq * h_kv * hd * 2).expect("kc");
-        let v_cache = ctx.alloc_buffer(max_seq * h_kv * hd * 2).expect("vc");
-        let out_buf = ctx.alloc_buffer(l * h_q * hd * 2).expect("out");
-        let scale = 1.0 / (hd as f32).sqrt();
-
-        let batch = ctx.begin_batch().expect("batch");
-        ops.kv_cache_write_bf16(
-            &batch,
-            k_buf.as_slice(),
-            v_buf.as_slice(),
-            &k_cache,
-            &v_cache,
-            l,
-            h_kv * hd,
-            0,
-        )
-        .expect("kv write");
-        ops.sdpa_causal_gqa_bf16(
-            &batch,
-            q_buf.as_slice(),
-            &k_cache,
-            &v_cache,
-            out_buf.as_slice(),
-            l,
-            l,
-            0,
-            h_q,
-            h_kv,
-            hd,
-            scale,
-        )
-        .expect("sdpa");
-        batch.commit_and_wait().expect("commit");
-
-        let got_out = out_buf.read_vec::<bf16>(0, l * h_q * hd).expect("read out");
-        let mut max_err = 0.0_f32;
-        for qp in 0..l {
-            for h in 0..h_q {
-                let kvh = h / (h_q / h_kv);
-                let mut scores = Vec::with_capacity(qp + 1);
-                let mut m_val = f32::NEG_INFINITY;
-                for kp in 0..=qp {
-                    let mut dot = 0.0_f32;
-                    for dd in 0..hd {
-                        let qv = q_b[(qp * h_q + h) * hd + dd].to_f32();
-                        let kv = k_b[(kp * h_kv + kvh) * hd + dd].to_f32();
-                        dot += qv * kv;
-                    }
-                    let sc = dot * scale;
-                    m_val = m_val.max(sc);
-                    scores.push(sc);
+            let got_rms = y_buf.read_vec::<bf16>(0, rows * d).expect("read rms");
+            let got_fsq = fsq_buf.read_vec::<bf16>(0, rows * d).expect("read fsq");
+            for r in 0..rows {
+                let sum_sq: f32 = (0..d)
+                    .map(|c| {
+                        let v = x_b[r * d + c].to_f32();
+                        v * v
+                    })
+                    .sum();
+                let inv = 1.0 / (sum_sq / (d as f32) + 1e-5).sqrt();
+                for c in 0..d {
+                    let expected = x_b[r * d + c].to_f32() * inv * w_b[c].to_f32();
+                    assert!((got_rms[r * d + c].to_f32() - expected).abs() < 0.03);
+                    let exp_fsq =
+                        (got_rms[r * d + c].to_f32().tanh() * 9.0).round_ties_even() / 9.0;
+                    assert!((got_fsq[r * d + c].to_f32() - exp_fsq).abs() < 0.02);
                 }
-                let exps: Vec<f32> = scores.iter().map(|s| (s - m_val).exp()).collect();
-                let sum: f32 = exps.iter().sum();
-                for dd in 0..hd {
-                    let mut acc = 0.0_f32;
+            }
+
+            // 2. Causal GQA SDPA (prefill 4 tokens + 1 decode step)
+            let h_q = 4;
+            let h_kv = 2;
+            let hd = 64;
+            let max_seq = 16;
+            let l = 4;
+            let q_b = to_bf16(&det_vec(l * h_q * hd, 0.4, 30));
+            let k_b = to_bf16(&det_vec(l * h_kv * hd, 0.4, 31));
+            let v_b = to_bf16(&det_vec(l * h_kv * hd, 0.4, 32));
+            let q_buf = ctx.buffer_from_slice(&q_b).expect("q");
+            let k_buf = ctx.buffer_from_slice(&k_b).expect("k");
+            let v_buf = ctx.buffer_from_slice(&v_b).expect("v");
+            let k_cache = ctx.alloc_buffer(max_seq * h_kv * hd * 2).expect("kc");
+            let v_cache = ctx.alloc_buffer(max_seq * h_kv * hd * 2).expect("vc");
+            let out_buf = ctx.alloc_buffer(l * h_q * hd * 2).expect("out");
+            let scale = 1.0 / (hd as f32).sqrt();
+
+            let batch = ctx.begin_batch().expect("batch");
+            ops.kv_cache_write_bf16(
+                &batch,
+                k_buf.as_slice(),
+                v_buf.as_slice(),
+                &k_cache,
+                &v_cache,
+                l,
+                h_kv * hd,
+                0,
+            )
+            .expect("kv write");
+            ops.sdpa_causal_gqa_bf16(
+                &batch,
+                q_buf.as_slice(),
+                &k_cache,
+                &v_cache,
+                out_buf.as_slice(),
+                l,
+                l,
+                0,
+                h_q,
+                h_kv,
+                hd,
+                scale,
+            )
+            .expect("sdpa");
+            batch.commit_and_wait().expect("commit");
+
+            let got_out = out_buf.read_vec::<bf16>(0, l * h_q * hd).expect("read out");
+            let mut max_err = 0.0_f32;
+            for qp in 0..l {
+                for h in 0..h_q {
+                    let kvh = h / (h_q / h_kv);
+                    let mut scores = Vec::with_capacity(qp + 1);
+                    let mut m_val = f32::NEG_INFINITY;
                     for kp in 0..=qp {
-                        acc += (exps[kp] / sum) * v_b[(kp * h_kv + kvh) * hd + dd].to_f32();
+                        let mut dot = 0.0_f32;
+                        for dd in 0..hd {
+                            let qv = q_b[(qp * h_q + h) * hd + dd].to_f32();
+                            let kv = k_b[(kp * h_kv + kvh) * hd + dd].to_f32();
+                            dot += qv * kv;
+                        }
+                        let sc = dot * scale;
+                        m_val = m_val.max(sc);
+                        scores.push(sc);
                     }
-                    let got = got_out[(qp * h_q + h) * hd + dd].to_f32();
-                    max_err = max_err.max((got - acc).abs());
+                    let exps: Vec<f32> = scores.iter().map(|s| (s - m_val).exp()).collect();
+                    let sum: f32 = exps.iter().sum();
+                    for dd in 0..hd {
+                        let mut acc = 0.0_f32;
+                        for kp in 0..=qp {
+                            acc += (exps[kp] / sum) * v_b[(kp * h_kv + kvh) * hd + dd].to_f32();
+                        }
+                        let got = got_out[(qp * h_q + h) * hd + dd].to_f32();
+                        max_err = max_err.max((got - acc).abs());
+                    }
                 }
             }
+            assert!(max_err < 0.02, "causal GQA SDPA max_err={max_err}");
         }
-        assert!(max_err < 0.02, "causal GQA SDPA max_err={max_err}");
     }
 
     #[test]

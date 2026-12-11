@@ -1,7 +1,7 @@
 [package]
 name = "voxcpm-cli"
 description = "Unified Zero-MLX Apple Silicon Metal CLI, Studio WebUI, and HTTP streaming TTS server (`voxcpm`) for VoxCPM2."
-version = "0.3.0"
+version = "0.3.1"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,7 +20,6 @@ anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
 clap.workspace = true
-cpal.workspace = true
 dirs.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
@@ -33,6 +32,7 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
+voxcpm-au-timepitch.workspace = true
 voxcpm-metal-runtime.workspace = true
 voxcpm-rs-core.workspace = true
 

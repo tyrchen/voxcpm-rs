@@ -10,6 +10,8 @@
 
 #![cfg(target_os = "macos")]
 
+mod output;
+
 use std::{
     collections::VecDeque,
     ffi::c_void,
@@ -37,6 +39,7 @@ use objc2_core_audio_types::{
     SMPTETime, kAudioFormatFlagIsFloat, kAudioFormatFlagIsNonInterleaved, kAudioFormatFlagIsPacked,
     kAudioFormatLinearPCM,
 };
+pub use output::AuDefaultOutput;
 use thiserror::Error;
 
 /// Minimum allowed playback speed multiplier.
@@ -73,7 +76,7 @@ pub enum AuTimePitchError {
 }
 
 #[inline]
-fn check_status(op: &'static str, status: i32) -> Result<(), AuTimePitchError> {
+pub(crate) fn check_status(op: &'static str, status: i32) -> Result<(), AuTimePitchError> {
     if status == 0 {
         Ok(())
     } else {

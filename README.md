@@ -73,9 +73,12 @@ Running the official Python `openbmb/VoxCPM2` on Apple Silicon requires Python 3
 
 ### Engineering Highlights
 
-1. **Zero-MLX Dual-AOT Metal 3 / Metal 4 NAX Runtime (`voxcpm-metal-runtime`)**
-   - `build.rs` compiles hand-written MSL shaders at build time via `xcrun metal` into both portable **Metal 3.1/3.2** (M1–M4, macOS 14.4+) and **Metal 4 NAX** (`mpp::tensor_ops::matmul2d` with edge-padded 32×32×32 tiles for M5+ / macOS 26), statically embedded via `include_bytes!`.
-   - Eliminates external `.metallib` mismatch bugs completely.
+1. **Zero-MLX Multi-Tier AOT Metal 2.4 / 3.1 / 4 NAX Runtime (`voxcpm-metal-runtime`)**
+   - `build.rs` compiles hand-written MSL shaders at build time via `xcrun metal` with explicit `-mmacos-version-min` deployment targets into **three** statically embedded `.metallib` tiers inside a single universal Apple Silicon binary:
+     - **Metal 4.0 NAX** (`macOS 26.0+`, M5+): `mpp::tensor_ops::matmul2d` 32×32×32 hardware tensor tiles.
+     - **Metal 3.1** (`macOS 14.0+`, M1–M5): native hardware `bfloat` + 32×32×32 tiled `simdgroup_float8x8` GEMM/QMM.
+     - **Metal 2.4 Compat** (`macOS 12.0+`, M1–M5): IEEE-754 RNE software BF16 + 32×32×32 tiled `simdgroup_float8x8` GEMM/QMM.
+   - Automatically selects the fastest compatible tier at startup and eliminates external `.metallib` mismatch bugs completely.
 2. **Single-`CommandBatch` Hot Path + Zero-Allocation `ScratchArena`**
    - Entire prefill and every 6.25 Hz autoregressive patch (`LocDiT/CFM` + `stop_head` + `LocEnc` + `base_lm` + `FSQ` + `residual_lm`) execute inside a **single Metal `CommandBatch`** backed by a bump-reset `ScratchArena`, avoiding GPU/CPU sync stalls.
 3. **Strict Safety Boundary (`#![forbid(unsafe_code)]`)**
@@ -89,7 +92,7 @@ Running the official Python `openbmb/VoxCPM2` on Apple Silicon requires Python 3
 | --- | --- | --- |
 | [`crates/metal-runtime`](crates/metal-runtime) (`voxcpm-metal-runtime`) | Library | Native Apple Metal 3 / Metal 4 NAX AOT runtime, unified-memory `ScratchArena`, direct-`pread` safetensors loader, and compute kernels |
 | [`crates/core`](crates/core) (`voxcpm-rs-core`) | Library | 100% safe Rust VoxCPM2 orchestration, AudioVAE V2, tokenizer, chunker, presets, `VoiceStore`, `InferenceEngine` actor (`#![forbid(unsafe_code)]`) |
-| [`crates/au-timepitch`](crates/au-timepitch) (`voxcpm-au-timepitch`) | Library | Safe RAII wrapper over macOS `AudioToolbox` `AUNewTimePitch` & `AUVarispeed` |
+| [`crates/au-timepitch`](crates/au-timepitch) (`voxcpm-au-timepitch`) | Library | Safe RAII wrapper over macOS `AudioToolbox` `AUNewTimePitch`, `AUVarispeed`, and `DefaultOutput` streaming playback |
 | [`apps/cli`](apps/cli) (`voxcpm-cli` → `voxcpm`) | Binary | Unified CLI (`speak`, `daemon`, `voice`, `presets`, `download`, `info`) + embedded Studio WebUI & HTTP streaming server (`voxcpm serve`) |
 
 ---
@@ -107,20 +110,20 @@ Running the official Python `openbmb/VoxCPM2` on Apple Silicon requires Python 3
 
 ## Quick Start
 
-> **Requirements**: Apple Silicon Mac (M1 / M2 / M3 / M4 / M5), macOS 14.4+. On first run, `voxcpm` automatically downloads and caches `mlx-community/VoxCPM2-8bit` (~3.2 GB) from HuggingFace Hub.
+> **Requirements**: Apple Silicon Mac (M1 / M2 / M3 / M4 / M5), **macOS 12.0+ (Monterey through Tahoe/27+)** — one universal binary auto-selects Metal 4 NAX (M5 / macOS 26+), Metal 3.1 `simdgroup_matrix` (macOS 14+), or Metal 2.4 `simdgroup_matrix` compat (macOS 12–13). On first run, `voxcpm` automatically downloads and caches `mlx-community/VoxCPM2-8bit` (~3.2 GB) from HuggingFace Hub.
 
-### Option 1: Download Prebuilt macOS Apple Silicon Binary (Recommended)
+### Option 1: One-Line Installer (Recommended)
 
-Grab the latest standalone binary from [GitHub Releases](https://github.com/tyrchen/voxcpm-rs/releases) or browse the [Release Showcase](https://tyrchen.github.io/voxcpm-rs/#releases):
+Installs the latest signed Apple Silicon binary (auto-verifies SHA-256 checksum & Apple Developer ID code signature; works on M1–M5, macOS 12.0+):
 
 ```bash
-# Download and install the latest v0.3.0 macOS Apple Silicon binary (8.1 MB archive)
-curl -fsSL https://github.com/tyrchen/voxcpm-rs/releases/download/v0.3.0/voxcpm-v0.3.0-aarch64-apple-darwin.tar.gz | tar -xz
-sudo mv voxcpm-v0.3.0-aarch64-apple-darwin/voxcpm /usr/local/bin/
+curl -fsSL https://tyrchen.github.io/voxcpm-rs/install.sh | sh
 
-# Verify Metal GPU & NAX status
+# Verify Metal GPU & active shader tier
 voxcpm info
 ```
+
+Optional environment variables: `VOXCPM_VERSION=v0.3.1` (pin a tag), `VOXCPM_INSTALL_DIR=~/.local/bin` (custom install path). You can also download archives directly from [GitHub Releases](https://github.com/tyrchen/voxcpm-rs/releases) or browse the [Release Showcase](https://tyrchen.github.io/voxcpm-rs/#releases).
 
 ### Option 2: Install via Cargo
 

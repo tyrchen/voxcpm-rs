@@ -73,8 +73,12 @@
 
 ### 关键工程实践
 
-1. **Zero-MLX 原生 Metal 3 / Metal 4 NAX 双 AOT 引擎（`voxcpm-metal-runtime`）**
-   - `build.rs` 在编译期调用 Xcode `xcrun metal` 分别生成通用 **Metal 3.1/3.2**（M1–M4，macOS 14.4+）与 **Metal 4 NAX**（M5+ / macOS 26，`mpp::tensor_ops::matmul2d` + 32×32×32 边缘零填充）双 `.metallib`，通过 `include_bytes!` 静态打包进二进制，彻底杜绝外部 `mlx.metallib` 版本冲突。
+1. **Zero-MLX 三档 AOT Metal 2.4 / 3.1 / 4 NAX 统一引擎（`voxcpm-metal-runtime`）**
+   - `build.rs` 在编译期调用 Xcode `xcrun metal` 并显式指定 `-mmacos-version-min` 部署目标，将三档 `.metallib` 静态内嵌进**单个通用 Apple Silicon 二进制**：
+     - **Metal 4.0 NAX**（`macOS 26.0+`，M5+）：`mpp::tensor_ops::matmul2d` 32×32×32 硬件张量加速。
+     - **Metal 3.1**（`macOS 14.0+`，M1–M5）：原生硬件 `bfloat` + 32×32×32 分块 `simdgroup_float8x8` 硬件矩阵乘加速。
+     - **Metal 2.4 兼容档**（`macOS 12.0+`，M1–M5）：IEEE-754 RNE 软件 BF16 + 32×32×32 分块 `simdgroup_float8x8` 硬件矩阵乘加速。
+   - 运行时自动匹配当前机器与系统的最高性能档位，兼顾 M5 极致性能与 M1–M4 及旧版 macOS 兼容性，彻底杜绝外部 `mlx.metallib` 或部署目标不匹配问题。
 2. **单 `CommandBatch` 热路径 + 零分配 `ScratchArena`**
    - 完整 Prefill 以及每步 6.25 Hz 自回归 Patch（`LocDiT/CFM` + `stop_head` + `LocEnc` + `base_lm` + `FSQ` + `residual_lm`）均编码进**单次 Metal `CommandBatch`**，配合预分配 `ScratchArena` 复用缓冲，避免频繁 GPU/CPU 同步抖动。
 3. **严格安全边界（`#![forbid(unsafe_code)]`）**
@@ -88,7 +92,7 @@
 | --- | --- | --- |
 | [`crates/metal-runtime`](crates/metal-runtime) (`voxcpm-metal-runtime`) | Library | 原生 Apple Metal 3 / Metal 4 NAX AOT 运行时、统一内存 `ScratchArena`、直接 `pread` safetensors 加载器与全部计算内核 |
 | [`crates/core`](crates/core) (`voxcpm-rs-core`) | Library | 纯安全 Rust 的 VoxCPM2 模型编排、AudioVAE V2、Tokenizer、分段器、内置预设、共享 `VoiceStore`、`InferenceEngine` Actor（`#![forbid(unsafe_code)]`） |
-| [`crates/au-timepitch`](crates/au-timepitch) (`voxcpm-au-timepitch`) | Library | macOS `AudioToolbox` `AUNewTimePitch` & `AUVarispeed` 的 RAII 安全流式封装 |
+| [`crates/au-timepitch`](crates/au-timepitch) (`voxcpm-au-timepitch`) | Library | macOS `AudioToolbox` `AUNewTimePitch`、`AUVarispeed` 与 `DefaultOutput` 实时播放的 RAII 安全封装 |
 | [`apps/cli`](apps/cli) (`voxcpm-cli` → `voxcpm`) | Binary | 统一命令行工具（`speak` / `daemon` / `voice` / `presets` / `download` / `info`）+ 内嵌 Studio WebUI 与流式 HTTP API（`voxcpm serve`） |
 
 ---
@@ -106,20 +110,20 @@
 
 ## 快速开始
 
-> **运行要求**：Apple Silicon Mac（M1 / M2 / M3 / M4 / M5），macOS 14.4+。首次运行会自动从 HuggingFace Hub 下载并缓存默认模型 `mlx-community/VoxCPM2-8bit`（约 3.2 GB）。
+> **运行要求**：Apple Silicon Mac（M1 / M2 / M3 / M4 / M5），**macOS 12.0+（Monterey 至 Tahoe/27+）**——单个通用二进制在运行时自动选择 Metal 4 NAX（M5 / macOS 26+）、Metal 3.1 `simdgroup_matrix`（macOS 14+）或 Metal 2.4 `simdgroup_matrix` 兼容档（macOS 12–13）。首次运行会自动从 HuggingFace Hub 下载并缓存默认模型 `mlx-community/VoxCPM2-8bit`（约 3.2 GB）。
 
-### 方式一：直接下载预编译 macOS Apple Silicon 发行版（推荐）
+### 方式一：一行命令安装（推荐）
 
-前往 [GitHub Releases](https://github.com/tyrchen/voxcpm-rs/releases) 或 [项目官网 Releases 专区](https://tyrchen.github.io/voxcpm-rs/#releases) 下载，或直接执行一行命令安装：
+自动拉取最新已签名的 macOS Apple Silicon 通用二进制，并自动校验 SHA-256 与 Apple Developer ID 签名（支持 M1–M5，macOS 12.0+）：
 
 ```bash
-# 下载并安装最新 v0.3.0 macOS Apple Silicon 独立二进制（8.1 MB 压缩包）
-curl -fsSL https://github.com/tyrchen/voxcpm-rs/releases/download/v0.3.0/voxcpm-v0.3.0-aarch64-apple-darwin.tar.gz | tar -xz
-sudo mv voxcpm-v0.3.0-aarch64-apple-darwin/voxcpm /usr/local/bin/
+curl -fsSL https://tyrchen.github.io/voxcpm-rs/install.sh | sh
 
-# 查看 Metal GPU 与 Metal 4 NAX 加速状态
+# 查看 Metal GPU 与当前自动启用的着色器档位
 voxcpm info
 ```
+
+支持环境变量：`VOXCPM_VERSION=v0.3.1`（指定版本）、`VOXCPM_INSTALL_DIR=~/.local/bin`（自定义安装目录）。也可前往 [GitHub Releases](https://github.com/tyrchen/voxcpm-rs/releases) 或 [项目官网 Releases 专区](https://tyrchen.github.io/voxcpm-rs/#releases) 手动下载。
 
 ### 方式二：通过 Cargo 安装
 

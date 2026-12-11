@@ -16,7 +16,6 @@ anyhow = "1.0.105"
 axum = "0.8.9"
 base64 = "0.22.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }
-cpal = "0.18.2"
 dirs = "6.0.0"
 dispatch2 = "0.3.1"
 futures-core = "0.3.34"
@@ -26,7 +25,7 @@ half = "2.7.1"
 hf-hub = { version = "1.0.0", default-features = false, features = ["rustls-tls", "blocking"] }
 hound = "3.5.1"
 objc2 = "0.6.5"
-objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["AUComponent", "AudioComponent", "AudioUnitParameters", "AudioUnitProperties", "objc2-core-audio-types"] }
+objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["AUComponent", "AudioComponent", "AudioOutputUnit", "AudioUnitParameters", "AudioUnitProperties", "objc2-core-audio-types"] }
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["CoreAudioBaseTypes"] }
 objc2-foundation = { version = "0.3.2", features = ["NSArray", "NSData", "NSError", "NSRange", "NSString", "NSURL"] }
 objc2-metal = "0.3.2"
@@ -47,7 +46,7 @@ url = "2.5.9"
 # workspace crates
 voxcpm-au-timepitch = { version = "0.1.0", path = "crates/au-timepitch" }
 voxcpm-metal-runtime = { version = "0.1.0", path = "crates/metal-runtime" }
-voxcpm-rs-core = { version = "0.3.0", path = "crates/core" }
+voxcpm-rs-core = { version = "0.3.1", path = "crates/core" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

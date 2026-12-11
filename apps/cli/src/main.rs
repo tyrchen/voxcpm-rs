@@ -368,14 +368,10 @@ async fn run_info(
         Ok(metal) => {
             writeln!(
                 out,
-                "Metal GPU     : {} (working set {} MiB, Metal 4 NAX: {}, AOT metallib: {} KiB)",
+                "Metal GPU     : {} (working set {} MiB, tier: {}, AOT metallib: {} KiB)",
                 metal.device_name(),
                 metal.recommended_max_working_set_mib(),
-                if metal.supports_nax() {
-                    "enabled"
-                } else {
-                    "Metal 3 fallback"
-                },
+                metal.tier(),
                 metal.aot_metallib_kb(),
             )?;
         }

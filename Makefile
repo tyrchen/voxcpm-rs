@@ -77,17 +77,25 @@ check-agent-sync:
 VERSION := $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' apps/cli/Cargo.toml | head -n 1)
 RELEASE_TAG := v$(VERSION)
 RELEASE_PKG := voxcpm-$(RELEASE_TAG)-aarch64-apple-darwin
+SIGN_IDENTITY ?= Developer ID Application: Tian Chen (P5YL2MWHJ8)
 
 package-macos:
-	@cargo build --release --locked --bin voxcpm
+	@MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --release --locked --bin voxcpm
 	@BIN_PATH=$$(cargo metadata --format-version=1 --no-deps | python3 -c "import json,sys,os; print(os.path.join(json.load(sys.stdin)['target_directory'], 'release', 'voxcpm'))"); \
+	ACTUAL_MINOS=$$(otool -l "$$BIN_PATH" | awk '/minos/{print $$2; exit}'); \
+	echo "Built binary minos=$$ACTUAL_MINOS (target <= 12.0)"; \
 	rm -rf "dist/$(RELEASE_PKG)" "dist/$(RELEASE_PKG).tar.gz" "dist/$(RELEASE_PKG).tar.gz.sha256"; \
 	mkdir -p "dist/$(RELEASE_PKG)"; \
 	cp "$$BIN_PATH" "dist/$(RELEASE_PKG)/voxcpm"; \
 	cp LICENSE.md README.md README.zh-CN.md "dist/$(RELEASE_PKG)/"; \
 	chmod +x "dist/$(RELEASE_PKG)/voxcpm"; \
-	(cd dist && tar -czf "$(RELEASE_PKG).tar.gz" "$(RELEASE_PKG)" && shasum -a 256 "$(RELEASE_PKG).tar.gz" > "$(RELEASE_PKG).tar.gz.sha256"); \
-	ls -lh "dist/$(RELEASE_PKG).tar.gz" "dist/$(RELEASE_PKG).tar.gz.sha256"
+	if [ -n "$(SIGN_IDENTITY)" ] && security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$(SIGN_IDENTITY)"; then \
+		echo "Signing dist/$(RELEASE_PKG)/voxcpm with: $(SIGN_IDENTITY)"; \
+		codesign --force --options runtime --timestamp --sign "$(SIGN_IDENTITY)" "dist/$(RELEASE_PKG)/voxcpm"; \
+		codesign --verify --deep --strict --verbose=2 "dist/$(RELEASE_PKG)/voxcpm"; \
+	fi; \
+	(cd dist && COPYFILE_DISABLE=1 tar -czf "$(RELEASE_PKG).tar.gz" "$(RELEASE_PKG)" && shasum -a 256 "$(RELEASE_PKG).tar.gz" > "$(RELEASE_PKG).tar.gz.sha256"); \
+	ls -lh "dist/$(RELEASE_PKG)/voxcpm" "dist/$(RELEASE_PKG).tar.gz" "dist/$(RELEASE_PKG).tar.gz.sha256"
 
 publish-release: package-macos
 	@git diff --quiet || { echo "Working tree is dirty; commit changes before publishing a release." >&2; exit 1; }

@@ -551,6 +551,7 @@ impl VoxCpm2Model {
 
         info!(
             device = %ctx.device_name(),
+            tier = %ctx.tier(),
             nax = ctx.supports_nax(),
             metallib_kb = ctx.aot_metallib_kb(),
             resident_mib = residency.total_mib(),

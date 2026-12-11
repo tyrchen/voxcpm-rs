@@ -22,7 +22,39 @@ use objc2_metal::{
     MTLSize,
 };
 
-use crate::{EMBEDDED_METALLIB_METAL3, EMBEDDED_METALLIB_METAL4, MetalError};
+use crate::{
+    EMBEDDED_METALLIB_METAL2, EMBEDDED_METALLIB_METAL3, EMBEDDED_METALLIB_METAL4, MetalError,
+};
+
+/// Active embedded AOT Metal shader tier selected at runtime for the host GPU and macOS version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MetalTier {
+    /// Metal 4.0 NAX tensor matmul fast path (Apple M5+, macOS 26.0+).
+    Metal4Nax,
+    /// Metal 3.1 native `bfloat` + `simdgroup_matrix` acceleration (Apple M1–M5, macOS 14.0+).
+    Metal3,
+    /// Metal 2.4 software BF16 + `simdgroup_matrix` compatibility path (Apple M1–M5, macOS 12.0+).
+    Metal2Compat,
+}
+
+impl MetalTier {
+    /// Human-readable description of the active shader tier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Metal4Nax => "Metal 4 NAX",
+            Self::Metal3 => "Metal 3.1 (simdgroup_matrix + native BF16)",
+            Self::Metal2Compat => "Metal 2.4 (macOS 12/13 compat + simdgroup_matrix)",
+        }
+    }
+}
+
+impl std::fmt::Display for MetalTier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 mod sealed {
     pub trait Sealed {}
@@ -51,6 +83,12 @@ impl PodElement for f32 {}
 impl PodElement for bf16 {}
 impl PodElement for f16 {}
 
+struct LoadedLibrary {
+    library: Retained<ProtocolObject<dyn MTLLibrary>>,
+    bytes: usize,
+    tier: MetalTier,
+}
+
 /// Shared Metal GPU device, command queue, embedded AOT shader library, and pipeline cache.
 pub struct MetalContext {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
@@ -58,6 +96,7 @@ pub struct MetalContext {
     library: Retained<ProtocolObject<dyn MTLLibrary>>,
     pipelines: Mutex<HashMap<String, Retained<ProtocolObject<dyn MTLComputePipelineState>>>>,
     metallib_bytes: usize,
+    tier: MetalTier,
     supports_nax: bool,
     supports_residency_sets: bool,
 }
@@ -66,6 +105,7 @@ impl std::fmt::Debug for MetalContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MetalContext")
             .field("device_name", &self.device_name())
+            .field("tier", &self.tier)
             .field("metallib_kb", &(self.metallib_bytes / 1024))
             .field("supports_nax", &self.supports_nax)
             .field("supports_residency_sets", &self.supports_residency_sets)
@@ -79,41 +119,71 @@ unsafe impl Sync for MetalContext {}
 
 impl MetalContext {
     /// Initializes the default Apple Silicon Metal GPU device and loads the best compatible
-    /// embedded `.metallib` (Metal 4 NAX on M5+/macOS 26, portable Metal 3 on M1–M4 / macOS 14.4+).
+    /// embedded `.metallib`:
+    /// 1. Metal 4.0 NAX on M5+/macOS 26.0+
+    /// 2. Metal 3.1 (`simdgroup_matrix` + native BF16) on M1–M5 / macOS 14.0+
+    /// 3. Metal 2.4 (`simdgroup_matrix` + software BF16) on M1–M5 / macOS 12.0–13.x
+    ///
+    /// Honors an optional `VOXCPM_METAL_TIER` environment override (`metal4`, `metal3`, `metal2`)
+    /// for diagnostics and cross-tier benchmarking.
     ///
     /// # Errors
     /// Returns [`MetalError`] if no Metal GPU is present or shader loading fails.
     pub fn new() -> Result<Self, MetalError> {
-        Self::new_with_metal4_preference(true)
+        let max_tier = match std::env::var("VOXCPM_METAL_TIER")
+            .ok()
+            .as_deref()
+            .map(str::trim)
+        {
+            Some("metal3" | "3") => MetalTier::Metal3,
+            Some("metal2" | "2") => MetalTier::Metal2Compat,
+            _ => MetalTier::Metal4Nax,
+        };
+        Self::new_with_max_tier(max_tier)
     }
 
-    /// Initializes the default Metal GPU device forcing the portable Metal 3 shader library.
+    /// Initializes the default Metal GPU device forcing the portable Metal 3.1 shader library
+    /// (falling back to Metal 2.4 on macOS 12–13).
     ///
     /// Primarily useful for regression-testing the Metal 3 code paths on M5+ hosts.
     ///
     /// # Errors
     /// Returns [`MetalError`] if no Metal GPU is present or shader loading fails.
     pub fn new_metal3() -> Result<Self, MetalError> {
-        Self::new_with_metal4_preference(false)
+        Self::new_with_max_tier(MetalTier::Metal3)
     }
 
-    fn new_with_metal4_preference(allow_metal4: bool) -> Result<Self, MetalError> {
+    /// Initializes the default Metal GPU device forcing the Metal 2.4 compatibility shader library
+    /// (`macOS 12.0+` deployment target, software BF16 + `simdgroup_matrix`).
+    ///
+    /// Primarily useful for regression-testing older-macOS compatibility on newer hosts.
+    ///
+    /// # Errors
+    /// Returns [`MetalError`] if no Metal GPU is present or shader loading fails.
+    pub fn new_metal2() -> Result<Self, MetalError> {
+        Self::new_with_max_tier(MetalTier::Metal2Compat)
+    }
+
+    fn new_with_max_tier(max_tier: MetalTier) -> Result<Self, MetalError> {
         let device = MTLCreateSystemDefaultDevice().ok_or(MetalError::NoDevice)?;
         let queue = device
             .newCommandQueue()
             .ok_or_else(|| MetalError::Init("failed to create MTLCommandQueue".to_owned()))?;
 
         let name = device.name().to_string();
-        let prefer_metal4 = allow_metal4 && (name.contains("M5") || name.contains("M6"));
+        let prefer_metal4 =
+            max_tier == MetalTier::Metal4Nax && (name.contains("M5") || name.contains("M6"));
+        let allow_metal3 = max_tier != MetalTier::Metal2Compat;
 
-        let (library, metallib_bytes) = Self::load_compatible_library(&device, prefer_metal4)?;
+        let loaded = Self::load_compatible_library(&device, prefer_metal4, allow_metal3)?;
 
-        let has_nax_fn = library
+        let has_nax_fn = loaded
+            .library
             .newFunctionWithName(&NSString::from_str("bf16_gemm_nax"))
             .is_some();
-        let supports_nax = has_nax_fn && prefer_metal4;
+        let supports_nax = loaded.tier == MetalTier::Metal4Nax && has_nax_fn;
 
-        // `MTLResidencySet` was introduced in macOS 15.0; gate dynamically so macOS 14.4+ works.
+        // `MTLResidencySet` was introduced in macOS 15.0; gate dynamically so macOS 12.0+ works.
         let supports_residency_sets = device
             .respondsToSelector(sel!(newResidencySetWithDescriptor:error:))
             && queue.respondsToSelector(sel!(addResidencySet:));
@@ -121,9 +191,10 @@ impl MetalContext {
         Ok(Self {
             device,
             queue,
-            library,
+            library: loaded.library,
             pipelines: Mutex::new(HashMap::new()),
-            metallib_bytes,
+            metallib_bytes: loaded.bytes,
+            tier: loaded.tier,
             supports_nax,
             supports_residency_sets,
         })
@@ -132,18 +203,52 @@ impl MetalContext {
     fn load_compatible_library(
         device: &ProtocolObject<dyn MTLDevice>,
         prefer_metal4: bool,
-    ) -> Result<(Retained<ProtocolObject<dyn MTLLibrary>>, usize), MetalError> {
+        allow_metal3: bool,
+    ) -> Result<LoadedLibrary, MetalError> {
         if prefer_metal4 && let Some(m4_bytes) = EMBEDDED_METALLIB_METAL4 {
             let data = DispatchData::from_bytes(m4_bytes);
-            if let Ok(lib) = device.newLibraryWithData_error(&data) {
-                return Ok((lib, m4_bytes.len()));
+            if let Ok(library) = device.newLibraryWithData_error(&data) {
+                return Ok(LoadedLibrary {
+                    library,
+                    bytes: m4_bytes.len(),
+                    tier: MetalTier::Metal4Nax,
+                });
             }
         }
-        let data = DispatchData::from_bytes(EMBEDDED_METALLIB_METAL3);
-        let lib = device.newLibraryWithData_error(&data).map_err(|e| {
-            MetalError::Init(format!("failed to load embedded Metal 3 metallib: {e}"))
+        let mut m3_err: Option<String> = None;
+        if allow_metal3 {
+            let data = DispatchData::from_bytes(EMBEDDED_METALLIB_METAL3);
+            match device.newLibraryWithData_error(&data) {
+                Ok(library) => {
+                    return Ok(LoadedLibrary {
+                        library,
+                        bytes: EMBEDDED_METALLIB_METAL3.len(),
+                        tier: MetalTier::Metal3,
+                    });
+                }
+                Err(e) => m3_err = Some(e.to_string()),
+            }
+        }
+        let data = DispatchData::from_bytes(EMBEDDED_METALLIB_METAL2);
+        let library = device.newLibraryWithData_error(&data).map_err(|e| {
+            let m3_detail = m3_err
+                .map(|msg| format!(" (Metal 3 error: {msg})"))
+                .unwrap_or_default();
+            MetalError::Init(format!(
+                "failed to load embedded Metal 2.4 compatibility metallib: {e}{m3_detail}"
+            ))
         })?;
-        Ok((lib, EMBEDDED_METALLIB_METAL3.len()))
+        Ok(LoadedLibrary {
+            library,
+            bytes: EMBEDDED_METALLIB_METAL2.len(),
+            tier: MetalTier::Metal2Compat,
+        })
+    }
+
+    /// Active embedded AOT Metal shader tier.
+    #[must_use]
+    pub const fn tier(&self) -> MetalTier {
+        self.tier
     }
 
     /// Human-readable GPU name (e.g. `"Apple M5 Pro"`).

@@ -198,7 +198,73 @@
       flex-wrap: wrap;
       justify-content: center;
       gap: 12px;
-      margin-bottom: 48px;
+      margin-bottom: 28px;
+    }
+
+    /* One-line Hero Install Card */
+    .hero-install {
+      max-width: 720px;
+      margin: 0 auto 44px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      text-align: left;
+      box-shadow: var(--shadow-sm);
+    }
+    .hero-install-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-soft);
+    }
+    .hero-install-tag {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--accent-dark);
+      background: var(--accent-soft);
+      padding: 2px 9px;
+      border-radius: 999px;
+    }
+    .hero-cmd-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--code-bg);
+      color: var(--code-fg);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-family: var(--mono);
+      font-size: 13px;
+      overflow-x: auto;
+    }
+    .hero-cmd-row code {
+      background: none;
+      color: var(--code-fg);
+      padding: 0;
+      white-space: nowrap;
+    }
+    .hero-copy-btn {
+      flex-shrink: 0;
+      border: 1px solid rgba(255,255,255,0.18);
+      background: rgba(255,255,255,0.1);
+      color: #fff;
+      padding: 6px 12px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .hero-copy-btn:hover { background: rgba(255,255,255,0.18); }
+    .hero-install-note {
+      margin-top: 10px;
+      font-size: 12.5px;
+      color: var(--muted);
     }
 
     /* KPI Strip */
@@ -589,16 +655,30 @@
       <div class="container">
         <div class="eyebrow">
           <span class="dot"></span>
-          <span data-i18n="eyebrow">Zero-MLX · Native Apple Metal 3 & Metal 4 NAX · Pure Rust</span>
+          <span data-i18n="eyebrow">Zero-MLX · Native Apple Metal 2.4 / 3.1 / 4 NAX · M1–M5 · macOS 12.0+</span>
         </div>
         <h1 data-i18n-html="heroTitle">Studio 48 kHz Voice Synthesis on Apple Silicon — <span class="accent-text">No Python, No MLX</span></h1>
         <p class="hero-sub" data-i18n="heroSub">
-          A pure Rust, native Apple Metal inference engine for VoxCPM2. Ships as a single 22 MB macOS executable with embedded 240 KiB AOT Metal shaders — delivering sub-220 ms streaming latency, 2× real-time throughput, and iMovie-grade preserve-pitch speed control.
+          A pure Rust, native Apple Metal inference engine for VoxCPM2. Ships as a single 22 MB signed macOS executable with 3-tier AOT Metal shaders (M1–M5, macOS 12.0+) — delivering sub-220 ms streaming latency, 2× real-time throughput, and iMovie-grade preserve-pitch speed control.
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" id="heroDownloadBtn" href="#releases" data-i18n="heroDownload">Download macOS Release</a>
           <a class="btn btn-secondary" href="#benchmarks" data-i18n="heroCompare">Compare vs. Python</a>
           <a class="btn btn-secondary" href="https://github.com/tyrchen/voxcpm-rs" target="_blank" rel="noopener" data-i18n="heroGitHub">View on GitHub</a>
+        </div>
+
+        <div class="hero-install">
+          <div class="hero-install-head">
+            <span data-i18n="heroInstallLabel">One-line install (Apple Silicon M1–M5, macOS 12.0+, SHA-256 + Developer ID signed)</span>
+            <span class="hero-install-tag" id="heroInstallTag">v0.3.1</span>
+          </div>
+          <div class="hero-cmd-row">
+            <code id="heroInstallCmd">curl -fsSL https://tyrchen.github.io/voxcpm-rs/install.sh | sh</code>
+            <button class="hero-copy-btn" id="heroCopyBtn" onclick="copyHeroInstall()" data-i18n="copy">Copy</button>
+          </div>
+          <div class="hero-install-note" data-i18n-html="heroInstallNote">
+            Zero external dependencies (no Python, no MLX, no <code>mlx.metallib</code>). Auto-selects Metal 4 NAX (M5 / macOS 26+), Metal 3.1 <code>simdgroup_matrix</code> (macOS 14+), or Metal 2.4 compat (macOS 12–13). <a href="install.sh" target="_blank" rel="noopener">Inspect install.sh ↗</a>
+          </div>
         </div>
 
         <div class="kpi-grid">
@@ -799,9 +879,9 @@
 
         <div class="feature-grid">
           <div class="feature-card">
-            <span class="feature-badge">Metal 3 + Metal 4 NAX</span>
-            <h3 data-i18n="f1Title">Dual AOT Embedded Shaders</h3>
-            <p data-i18n="f1Desc">Compiles both portable Metal 3.1/3.2 (M1–M4) and Metal 4 NAX (M5+) shader libraries at build time into 240 KiB of static bytes. Never breaks from external metallib version mismatches.</p>
+            <span class="feature-badge">Metal 2.4 / 3.1 / 4 NAX</span>
+            <h3 data-i18n="f1Title">3-Tier AOT Embedded Shaders</h3>
+            <p data-i18n="f1Desc">Compiles Metal 4.0 NAX (M5 / macOS 26+), Metal 3.1 simdgroup_matrix (M1–M5 / macOS 14+), and Metal 2.4 compat (M1–M5 / macOS 12–13) into one universal binary with explicit deployment targets.</p>
           </div>
           <div class="feature-card">
             <span class="feature-badge">Zero-Sync Hot Path</span>
@@ -884,6 +964,7 @@
         <a href="https://github.com/tyrchen/voxcpm-rs/blob/master/README.md" target="_blank" rel="noopener">README (EN)</a>
         <a href="https://github.com/tyrchen/voxcpm-rs/blob/master/README.zh-CN.md" target="_blank" rel="noopener">中文文档</a>
         <a href="https://github.com/tyrchen/voxcpm-rs/releases" target="_blank" rel="noopener" data-i18n="footerRel">All Releases</a>
+        <a href="install.sh" target="_blank" rel="noopener">install.sh</a>
       </div>
     </div>
   </footer>
@@ -900,9 +981,11 @@
         navArch: 'Architecture',
         navQuick: 'Quick Start',
         navRel: 'macOS Releases',
-        eyebrow: 'Zero-MLX · Native Apple Metal 3 & Metal 4 NAX · Pure Rust',
+        eyebrow: 'Zero-MLX · Native Apple Metal 2.4 / 3.1 / 4 NAX · M1–M5 · macOS 12.0+',
         heroTitle: 'Studio 48 kHz Voice Synthesis on Apple Silicon — <span class="accent-text">No Python, No MLX</span>',
-        heroSub: 'A pure Rust, native Apple Metal inference engine for VoxCPM2. Ships as a single 22 MB macOS executable with embedded 240 KiB AOT Metal shaders — delivering sub-220 ms streaming latency, 2× real-time throughput, and iMovie-grade preserve-pitch speed control.',
+        heroSub: 'A pure Rust, native Apple Metal inference engine for VoxCPM2. Ships as a single 22 MB signed macOS executable with 3-tier AOT Metal shaders (M1–M5, macOS 12.0+) — delivering sub-220 ms streaming latency, 2× real-time throughput, and iMovie-grade preserve-pitch speed control.',
+        heroInstallLabel: 'One-line install (Apple Silicon M1–M5, macOS 12.0+, SHA-256 + Developer ID signed)',
+        heroInstallNote: 'Zero external dependencies (no Python, no MLX, no <code>mlx.metallib</code>). Auto-selects Metal 4 NAX (M5 / macOS 26+), Metal 3.1 <code>simdgroup_matrix</code> (macOS 14+), or Metal 2.4 compat (macOS 12–13). <a href="install.sh" target="_blank" rel="noopener">Inspect install.sh ↗</a>',
         heroDownload: 'Download macOS Release',
         heroCompare: 'Compare vs. Python',
         heroGitHub: 'View on GitHub',
@@ -965,8 +1048,8 @@
         p5Desc: 'macOS AudioToolbox spectral-coherent preserve-pitch DSP',
         p6Title: 'CoreAudio / HTTP',
         p6Desc: 'Real-time playback, PCM streaming, Studio WebUI & WAV',
-        f1Title: 'Dual AOT Embedded Shaders',
-        f1Desc: 'Compiles both portable Metal 3.1/3.2 (M1–M4) and Metal 4 NAX (M5+) shader libraries at build time into 240 KiB of static bytes. Never breaks from external metallib version mismatches.',
+        f1Title: '3-Tier AOT Embedded Shaders',
+        f1Desc: 'Compiles Metal 4.0 NAX (M5 / macOS 26+), Metal 3.1 simdgroup_matrix (M1–M5 / macOS 14+), and Metal 2.4 compat (M1–M5 / macOS 12–13) into one universal binary with explicit deployment targets.',
         f2Title: 'One CommandBatch Per Patch',
         f2Desc: 'Encodes the entire 10-step CFM ODE, stop head, LocEnc, base_lm, FSQ, and residual_lm into a single Metal command buffer backed by a bump-reset ScratchArena.',
         f3Title: 'Audited Safe Rust Core',
@@ -1002,9 +1085,11 @@
         navArch: '架构设计',
         navQuick: '快速上手',
         navRel: 'macOS 发行版',
-        eyebrow: 'Zero-MLX · 原生 Apple Metal 3 & Metal 4 NAX · 纯 Rust',
+        eyebrow: 'Zero-MLX · 原生 Apple Metal 2.4 / 3.1 / 4 NAX · M1–M5 · macOS 12.0+',
         heroTitle: 'Apple Silicon 原生 48 kHz 语音合成引擎 — <span class="accent-text">零 Python，零 MLX</span>',
-        heroSub: '纯 Rust 编写的 VoxCPM2 原生 Apple Metal 推理引擎。仅单个 22 MB macOS 可执行文件（发行包 8.1 MB），内置 240 KiB 编译期 AOT Metal 着色器——实现 ~196–220 ms 流式首音延迟、~2× 实时吞吐与 iMovie 同款变速保调。',
+        heroSub: '纯 Rust 编写的 VoxCPM2 原生 Apple Metal 推理引擎。单个 22 MB 已签名 macOS 通用可执行文件，内置三档 AOT Metal 着色器，全面支持 M1–M5 与 macOS 12.0+——实现 ~196–220 ms 流式首音延迟、~2× 实时吞吐与 iMovie 同款变速保调。',
+        heroInstallLabel: '一键安装（Apple Silicon M1–M5，macOS 12.0+，含 SHA-256 与 Developer ID 签名校验）',
+        heroInstallNote: '零外部依赖（无需 Python、无需 MLX、无外部 <code>mlx.metallib</code>）。运行时自动选择 Metal 4 NAX（M5 / macOS 26+）、Metal 3.1 <code>simdgroup_matrix</code>（macOS 14+）或 Metal 2.4 兼容档（macOS 12–13）。<a href="install.sh" target="_blank" rel="noopener">查看 install.sh ↗</a>',
         heroDownload: '下载 macOS 发行版',
         heroCompare: '对比 Python 性能',
         heroGitHub: '访问 GitHub 仓库',
@@ -1067,8 +1152,8 @@
         p5Desc: 'macOS AudioToolbox 频峰相位锁定变速保调',
         p6Title: 'CoreAudio / HTTP',
         p6Desc: '本地实时播放、PCM 流式输出、Studio WebUI 与 WAV',
-        f1Title: 'Metal 3 + Metal 4 NAX 双 AOT 内嵌',
-        f1Desc: '编译期同时生成通用 Metal 3.1/3.2（M1–M4）与 Metal 4 NAX（M5+）双着色器库并静态内嵌（240 KiB），彻底告别外部 metallib 版本错配。',
+        f1Title: '三档 AOT 着色器单文件内嵌',
+        f1Desc: '编译期以显式部署目标打包 Metal 4.0 NAX（M5 / macOS 26+）、Metal 3.1 simdgroup_matrix（M1–M5 / macOS 14+）与 Metal 2.4 兼容档（M1–M5 / macOS 12–13），单二进制全机兼容。',
         f2Title: '单 CommandBatch 零同步热路径',
         f2Desc: '将 10 步 CFM ODE、Stop Head、LocEnc、base_lm、FSQ 与 residual_lm 全部编码进单次 Metal 命令缓冲区，配合 ScratchArena 零堆分配运行。',
         f3Title: '严格安全边界（100% 安全核心）',
@@ -1118,7 +1203,7 @@
 
     function getLatestTagAndAsset() {
       const latest = loadedReleases[0];
-      const tag = latest ? latest.tag_name : 'v0.3.0';
+      const tag = latest ? latest.tag_name : 'v0.3.1';
       const macAsset = latest?.assets?.find(a => a.name.endsWith('.tar.gz')) || {
         name: `voxcpm-${tag}-aarch64-apple-darwin.tar.gz`,
         browser_download_url: `https://github.com/${REPO}/releases/download/${tag}/voxcpm-${tag}-aarch64-apple-darwin.tar.gz`,
@@ -1128,20 +1213,28 @@
     }
 
     function getCodeSnippets() {
-      const { tag, macAsset } = getLatestTagAndAsset();
-      const folder = macAsset.name.replace(/\.tar\.gz$/, '');
+      const { tag } = getLatestTagAndAsset();
       if (currentLang === 'zh') {
         return {
-          install: `# 1. 下载最新 macOS Apple Silicon 独立二进制 (${tag})\ncurl -fsSL ${macAsset.browser_download_url} | tar -xz\nsudo mv ${folder}/voxcpm /usr/local/bin/\n\n# 2. 检查 Metal GPU 与 Metal 4 NAX 加速状态\nvoxcpm info\n\n# 3. 首次流式合成并实时播放（自动下载默认 8-bit 模型）\nvoxcpm speak "你好！这是纯 Rust 原生 Apple Metal 语音合成引擎。" --stream --play`,
+          install: `# 1. 一键安装最新 macOS Apple Silicon 通用二进制 (${tag}，支持 M1–M5 / macOS 12.0+)\ncurl -fsSL https://tyrchen.github.io/voxcpm-rs/install.sh | sh\n\n# 2. 检查当前机器自动启用的 Metal 档位（Metal 4 NAX / Metal 3.1 / Metal 2.4）\nvoxcpm info\n\n# 3. 首次流式合成并实时播放（自动下载默认 8-bit 模型）\nvoxcpm speak "你好！这是纯 Rust 原生 Apple Metal 语音合成引擎。" --stream --play`,
           daemon: `# 启动常驻后台守护进程（空闲 30 分钟自动卸载模型，下次请求自动热重载）\nvoxcpm daemon start\nvoxcpm daemon status\n\n# 打开双语 Studio WebUI（文字转语音 + 声音克隆向导）\nopen http://127.0.0.1:8080/\n\n# 之后所有 CLI 调用都会自动复用已加载模型与 PromptCache\nvoxcpm speak "秒级响应，无需每次冷加载权重！" --preset podcast-male -s 1.2 --stream --play`,
           rust: `use voxcpm_rs_core::{\n    DEFAULT_QUEUE_CAPACITY, InferenceEngine, SynthesisRequest, audio::write_wav_pcm16,\n};\n\n#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n    let handle = InferenceEngine::spawn("8bit", DEFAULT_QUEUE_CAPACITY).await?;\n    let req = SynthesisRequest::builder()\n        .text("你好！这是从 Rust 直接调用的 Zero-MLX 原生 Metal 引擎。")\n        .speed(1.2)\n        .preserve_pitch(true)\n        .build()\n        .with_preset("podcast-male")?;\n\n    let (pcm, stats) = handle.engine().synthesize(req).await?;\n    write_wav_pcm16("output.wav", &pcm, stats.sample_rate)?;\n    handle.shutdown().await;\n    Ok(())\n}`
         };
       }
       return {
-        install: `# 1. Download latest standalone macOS Apple Silicon binary (${tag})\ncurl -fsSL ${macAsset.browser_download_url} | tar -xz\nsudo mv ${folder}/voxcpm /usr/local/bin/\n\n# 2. Verify Apple Metal GPU & Metal 4 NAX status\nvoxcpm info\n\n# 3. Stream 48 kHz speech with real-time playback (auto-caches default 8-bit model)\nvoxcpm speak "Hello from the Zero-MLX native Apple Metal VoxCPM2 engine!" --stream --play`,
+        install: `# 1. One-line install for Apple Silicon macOS (${tag}, M1–M5 / macOS 12.0+)\ncurl -fsSL https://tyrchen.github.io/voxcpm-rs/install.sh | sh\n\n# 2. Verify active Metal tier (Metal 4 NAX / Metal 3.1 / Metal 2.4)\nvoxcpm info\n\n# 3. Stream 48 kHz speech with real-time playback (auto-caches default 8-bit model)\nvoxcpm speak "Hello from the Zero-MLX native Apple Metal VoxCPM2 engine!" --stream --play`,
         daemon: `# Start persistent background daemon (auto-unloads weights after 30m idle)\nvoxcpm daemon start\nvoxcpm daemon status\n\n# Open the built-in Studio WebUI & Voice Cloning Wizard\nopen http://127.0.0.1:8080/\n\n# Subsequent CLI calls auto-route to the warm daemon & PromptCache\nvoxcpm speak "Instant warm synthesis at 1.2x natural speed!" --preset podcast-male -s 1.2 --stream --play`,
         rust: `use voxcpm_rs_core::{\n    DEFAULT_QUEUE_CAPACITY, InferenceEngine, SynthesisRequest, audio::write_wav_pcm16,\n};\n\n#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n    let handle = InferenceEngine::spawn("8bit", DEFAULT_QUEUE_CAPACITY).await?;\n    let req = SynthesisRequest::builder()\n        .text("Hello from voxcpm-rs-core on native Apple Metal!")\n        .speed(1.2)\n        .preserve_pitch(true)\n        .build()\n        .with_preset("podcast-male")?;\n\n    let (pcm, stats) = handle.engine().synthesize(req).await?;\n    write_wav_pcm16("output.wav", &pcm, stats.sample_rate)?;\n    handle.shutdown().await;\n    Ok(())\n}`
       };
+    }
+
+    function copyHeroInstall() {
+      const text = document.getElementById('heroInstallCmd').textContent;
+      navigator.clipboard?.writeText(text).then(() => {
+        const btn = document.getElementById('heroCopyBtn');
+        btn.textContent = I18N[currentLang].copied;
+        setTimeout(() => { btn.textContent = I18N[currentLang].copy; }, 1600);
+      });
     }
 
     function renderCode() {
@@ -1198,6 +1291,8 @@
         .slice(0, 6)
         .join('\n');
 
+      const heroTag = document.getElementById('heroInstallTag');
+      if (heroTag) heroTag.textContent = latest.tag_name;
       if (macTar) {
         heroBtn.href = macTar.browser_download_url;
         heroBtn.textContent = `${t.dlMac} (${latest.tag_name})`;
@@ -1218,7 +1313,7 @@
             ${macTar ? `<a class="btn btn-primary" href="${escapeHtml(macTar.browser_download_url)}">${escapeHtml(t.dlMac)} · ${escapeHtml(formatBytes(macTar.size))}</a>` : ''}
             ${macSha ? `<a class="btn btn-secondary" href="${escapeHtml(macSha.browser_download_url)}">${escapeHtml(t.dlSha)}</a>` : ''}
           </div>
-          ${macTar ? `<div class="code-box" style="padding: 14px 16px; font-size: 12.5px;"><pre>curl -fsSL ${escapeHtml(macTar.browser_download_url)} | tar -xz</pre></div>` : ''}
+          <div class="code-box" style="padding: 14px 16px; font-size: 12.5px;"><pre>curl -fsSL https://tyrchen.github.io/voxcpm-rs/install.sh | sh</pre></div>
         </div>
       `;
 
